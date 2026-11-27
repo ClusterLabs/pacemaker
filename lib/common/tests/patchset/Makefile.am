@@ -14,5 +14,3 @@ include $(top_srcdir)/mk/unittest.mk
 # Add "_test" to the end of all test program names to simplify .gitignore.
 check_PROGRAMS = pcmk__cib_element_in_patchset_test
 check_PROGRAMS += xml_apply_patchset_xpath_test
-
-TESTS = $(check_PROGRAMS)
