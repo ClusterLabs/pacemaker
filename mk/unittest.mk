@@ -21,3 +21,6 @@ if BUILD_COVERAGE
 LDADD += -lgcov
 endif
 LDADD += -lcmocka
+
+# check_PROGRAMS should be set in the Makefile.am that includes this file
+TESTS = $(check_PROGRAMS)
