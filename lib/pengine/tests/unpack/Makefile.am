@@ -12,5 +12,5 @@ include $(top_srcdir)/mk/unittest.mk
 
 LDADD += $(top_builddir)/lib/pengine/libpe_status_test.la
 
-# Add "_test" to the end of all test program names to simplify .gitignore.
-check_PROGRAMS = pe_base_name_end_test
+# Add ".test" to the end of all test program names to simplify .gitignore.
+check_PROGRAMS = pe_base_name_end.test

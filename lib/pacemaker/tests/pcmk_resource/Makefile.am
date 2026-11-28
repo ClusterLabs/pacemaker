@@ -13,6 +13,6 @@ include $(top_srcdir)/mk/unittest.mk
 LDADD += $(top_builddir)/lib/pacemaker/libpacemaker.la
 LDADD += $(top_builddir)/lib/cib/libcib.la
 
-# Add "_test" to the end of all test program names to simplify .gitignore.
+# Add ".test" to the end of all test program names to simplify .gitignore.
 
-check_PROGRAMS = pcmk_resource_delete_test
+check_PROGRAMS = pcmk_resource_delete.test

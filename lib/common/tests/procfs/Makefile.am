@@ -10,7 +10,7 @@
 include $(top_srcdir)/mk/common.mk
 include $(top_srcdir)/mk/unittest.mk
 
-# Add "_test" to the end of all test program names to simplify .gitignore.
-check_PROGRAMS = pcmk__procfs_has_pids_false_test
-check_PROGRAMS += pcmk__procfs_has_pids_true_test
-check_PROGRAMS += pcmk__procfs_pid2path_test
+# Add ".test" to the end of all test program names to simplify .gitignore.
+check_PROGRAMS = pcmk__procfs_has_pids_false.test
+check_PROGRAMS += pcmk__procfs_has_pids_true.test
+check_PROGRAMS += pcmk__procfs_pid2path.test

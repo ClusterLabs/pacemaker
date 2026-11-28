@@ -10,7 +10,7 @@
 include $(top_srcdir)/mk/common.mk
 include $(top_srcdir)/mk/unittest.mk
 
-# Add "_test" to the end of all test program names to simplify .gitignore.
-check_PROGRAMS = pcmk_is_probe_test
-check_PROGRAMS += pcmk_xe_is_probe_test
-check_PROGRAMS += pcmk_xe_mask_probe_failure_test
+# Add ".test" to the end of all test program names to simplify .gitignore.
+check_PROGRAMS = pcmk_is_probe.test
+check_PROGRAMS += pcmk_xe_is_probe.test
+check_PROGRAMS += pcmk_xe_mask_probe_failure.test

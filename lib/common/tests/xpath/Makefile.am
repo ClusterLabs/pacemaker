@@ -10,5 +10,5 @@
 include $(top_srcdir)/mk/common.mk
 include $(top_srcdir)/mk/unittest.mk
 
-# Add "_test" to the end of all test program names to simplify .gitignore.
-check_PROGRAMS = pcmk__xpath_node_id_test
+# Add ".test" to the end of all test program names to simplify .gitignore.
+check_PROGRAMS = pcmk__xpath_node_id.test

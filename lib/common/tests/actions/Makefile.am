@@ -10,5 +10,5 @@
 include $(top_srcdir)/mk/common.mk
 include $(top_srcdir)/mk/unittest.mk
 
-# Add "_test" to the end of all test program names to simplify .gitignore.
-check_PROGRAMS = parse_op_key_test
+# Add ".test" to the end of all test program names to simplify .gitignore.
+check_PROGRAMS = parse_op_key.test

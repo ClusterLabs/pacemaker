@@ -10,6 +10,6 @@
 include $(top_srcdir)/mk/common.mk
 include $(top_srcdir)/mk/unittest.mk
 
-# Add "_test" to the end of all test program names to simplify .gitignore.
-check_PROGRAMS = pcmk__parse_health_strategy_test
-check_PROGRAMS += pcmk__validate_health_strategy_test
+# Add ".test" to the end of all test program names to simplify .gitignore.
+check_PROGRAMS = pcmk__parse_health_strategy.test
+check_PROGRAMS += pcmk__validate_health_strategy.test

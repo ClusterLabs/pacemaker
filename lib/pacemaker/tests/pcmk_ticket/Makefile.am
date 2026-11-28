@@ -13,13 +13,13 @@ include $(top_srcdir)/mk/unittest.mk
 LDADD += $(top_builddir)/lib/pacemaker/libpacemaker.la
 LDADD += $(top_builddir)/lib/cib/libcib.la
 
-# Add "_test" to the end of all test program names to simplify .gitignore.
+# Add ".test" to the end of all test program names to simplify .gitignore.
 
-check_PROGRAMS = pcmk__get_ticket_state_test
-check_PROGRAMS += pcmk_ticket_constraints_test
-check_PROGRAMS += pcmk_ticket_delete_test
-check_PROGRAMS += pcmk_ticket_get_attr_test
-check_PROGRAMS += pcmk_ticket_info_test
-check_PROGRAMS += pcmk_ticket_remove_attr_test
-check_PROGRAMS += pcmk_ticket_set_attr_test
-check_PROGRAMS += pcmk_ticket_state_test
+check_PROGRAMS = pcmk__get_ticket_state.test
+check_PROGRAMS += pcmk_ticket_constraints.test
+check_PROGRAMS += pcmk_ticket_delete.test
+check_PROGRAMS += pcmk_ticket_get_attr.test
+check_PROGRAMS += pcmk_ticket_info.test
+check_PROGRAMS += pcmk_ticket_remove_attr.test
+check_PROGRAMS += pcmk_ticket_set_attr.test
+check_PROGRAMS += pcmk_ticket_state.test

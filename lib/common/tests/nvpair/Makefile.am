@@ -10,10 +10,10 @@
 include $(top_srcdir)/mk/common.mk
 include $(top_srcdir)/mk/unittest.mk
 
-# Add "_test" to the end of all test program names to simplify .gitignore.
-check_PROGRAMS = crm_meta_name_test
-check_PROGRAMS += crm_meta_value_test
-check_PROGRAMS += pcmk__cmp_nvpair_blocks_test
-check_PROGRAMS += pcmk__scan_nvpair_test
-check_PROGRAMS += pcmk__unpack_nvpair_block_test
-check_PROGRAMS += pcmk__unpack_nvpair_blocks_test
+# Add ".test" to the end of all test program names to simplify .gitignore.
+check_PROGRAMS = crm_meta_name.test
+check_PROGRAMS += crm_meta_value.test
+check_PROGRAMS += pcmk__cmp_nvpair_blocks.test
+check_PROGRAMS += pcmk__scan_nvpair.test
+check_PROGRAMS += pcmk__unpack_nvpair_block.test
+check_PROGRAMS += pcmk__unpack_nvpair_blocks.test

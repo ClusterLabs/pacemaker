@@ -10,6 +10,6 @@
 include $(top_srcdir)/mk/common.mk
 include $(top_srcdir)/mk/unittest.mk
 
-# Add "_test" to the end of all test program names to simplify .gitignore.
-check_PROGRAMS = pcmk_resource_id_test
-check_PROGRAMS += pcmk_resource_is_managed_test
+# Add ".test" to the end of all test program names to simplify .gitignore.
+check_PROGRAMS = pcmk_resource_id.test
+check_PROGRAMS += pcmk_resource_is_managed.test
