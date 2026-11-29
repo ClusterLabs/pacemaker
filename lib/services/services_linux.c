@@ -9,6 +9,7 @@
 
 #include <crm_internal.h>
 
+#include <sched.h>                      // sched_*
 #include <stdbool.h>                    // bool, true, false
 #include <sys/types.h>
 #include <sys/stat.h>
