@@ -8,7 +8,6 @@
 #
 
 include $(top_srcdir)/mk/common.mk
-include $(top_srcdir)/mk/tap.mk
 include $(top_srcdir)/mk/unittest.mk
 
 AM_CPPFLAGS += -I$(top_srcdir)/lib/pengine
