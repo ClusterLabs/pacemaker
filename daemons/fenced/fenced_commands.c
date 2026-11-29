@@ -9,7 +9,6 @@
 
 #include <crm_internal.h>
 
-#include <sys/param.h>
 #include <stdbool.h>                    // bool
 #include <stdio.h>
 #include <sys/types.h>

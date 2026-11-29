@@ -18,7 +18,6 @@
 #include <fcntl.h>
 #include <time.h>
 
-#include <sys/param.h>
 #include <sys/types.h>
 
 #include <glib.h>                       // g_*, G_N_ELEMENTS

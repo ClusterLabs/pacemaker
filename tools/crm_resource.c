@@ -15,7 +15,6 @@
 #include <crm/fencing/internal.h>           // stonith__agent_exists()
 #include <pacemaker-internal.h>
 
-#include <sys/param.h>
 #include <stdbool.h>                        // bool, true, false
 #include <stdint.h>                         // uint32_t
 #include <stdio.h>

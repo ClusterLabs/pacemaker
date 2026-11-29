@@ -13,7 +13,6 @@
 #include <stdio.h>                  // NULL
 #include <stdlib.h>                 // free(), etc.
 
-#include <sys/param.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 
