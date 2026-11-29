@@ -16,23 +16,23 @@ AM_TESTS_ENVIRONMENT += PCMK_schema_directory=$(top_builddir)/xml
 LOG_DRIVER = env AM_TAP_AWK='$(AWK)' $(SHELL) $(top_srcdir)/tests/tap-driver.sh
 CLEANFILES = *.log *.trs
 
-WRAPPED = abort 		\
-	  calloc		\
-	  endgrent		\
-	  fopen 		\
-	  getenv		\
-	  getpid		\
-	  getgrent		\
-	  getpwnam		\
-	  readlink		\
-	  realloc 		\
-	  setenv		\
-	  setgrent		\
-	  strdup 		\
-	  unsetenv
+WRAPPED = abort
+WRAPPED += calloc
+WRAPPED += endgrent
+WRAPPED += fopen
+WRAPPED += getenv
+WRAPPED += getpid
+WRAPPED += getgrent
+WRAPPED += getpwnam
+WRAPPED += readlink
+WRAPPED += realloc
+WRAPPED += setenv
+WRAPPED += setgrent
+WRAPPED += strdup
+WRAPPED += unsetenv
 
 if WRAPPABLE_FOPEN64
-WRAPPED	+= fopen64
+WRAPPED += fopen64
 endif
 
 LDFLAGS_WRAP = $(foreach fn,$(WRAPPED),-Wl,--wrap=$(fn))
