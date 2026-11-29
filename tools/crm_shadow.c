@@ -14,7 +14,6 @@
 #include <stdio.h>
 #include <unistd.h>
 
-#include <sys/param.h>
 #include <crm/crm.h>
 #include <sys/stat.h>
 #include <sys/types.h>
