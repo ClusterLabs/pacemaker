@@ -1126,10 +1126,6 @@ REQUIRE_HEADER([limits.h])
 REQUIRE_HEADER([locale.h])
 REQUIRE_HEADER([netdb.h])
 REQUIRE_HEADER([netinet/in.h])
-REQUIRE_HEADER([netinet/ip.h], [
-    #include <sys/types.h>
-    #include <netinet/in.h>
-])
 REQUIRE_HEADER([netinet/tcp.h])
 REQUIRE_HEADER([pwd.h])
 REQUIRE_HEADER([regex.h])
