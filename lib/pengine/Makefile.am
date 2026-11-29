@@ -61,7 +61,7 @@ libpe_status_la_SOURCES	+= utils.c
 # mock system calls.  See lib/common/mock.c for details.
 #
 
-include $(top_srcdir)/mk/tap.mk
+include $(top_srcdir)/mk/wrap.mk
 
 libpe_status_test_la_SOURCES = $(libpe_status_la_SOURCES)
 

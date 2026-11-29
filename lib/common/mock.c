@@ -43,7 +43,7 @@
  * - In mock_private.h, add declarations for extern bool pcmk__mock_X and the
  *   __real_X and __wrap_X function prototypes.
  *
- * - In mk/tap.mk, add the function name to the WRAPPED variable.
+ * - In mk/wrap.mk, add the function name to the WRAPPED variable.
  *
  * HOW TO USE A MOCKED FUNCTION:
  *

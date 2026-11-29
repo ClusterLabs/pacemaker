@@ -107,7 +107,7 @@ libcrmcommon_la_SOURCES	+= xpath.c
 # See mock.c for details.
 #
 
-include $(top_srcdir)/mk/tap.mk
+include $(top_srcdir)/mk/wrap.mk
 
 libcrmcommon_test_la_SOURCES	= $(libcrmcommon_la_SOURCES)
 libcrmcommon_test_la_SOURCES	+= mock.c

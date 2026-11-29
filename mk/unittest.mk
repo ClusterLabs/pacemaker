@@ -7,7 +7,7 @@
 # or later (GPLv2+) WITHOUT ANY WARRANTY.
 #
 
-include $(top_srcdir)/mk/tap.mk     # LDFLAGS_WRAP
+include $(top_srcdir)/mk/wrap.mk        # LDFLAGS_WRAP
 
 AM_CPPFLAGS += -I$(top_srcdir)/lib/common
 
