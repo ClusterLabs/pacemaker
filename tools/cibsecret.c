@@ -253,6 +253,7 @@ pscp(pcmk__output_t *out, char **nodes, const char *to, const char *from)
 
     rc = run_cmdline(out, argv, NULL);
 
+    // cppcheck-suppress mismatchAllocDealloc
     g_strfreev(argv);
     return rc;
 }
@@ -275,6 +276,7 @@ pdcp(pcmk__output_t *out, char **nodes, const char *to, const char *from)
     rc = run_cmdline(out, argv, NULL);
     unsetenv("PDSH_SSH_ARGS_APPEND");
 
+    // cppcheck-suppress mismatchAllocDealloc
     g_strfreev(argv);
     return rc;
 }
@@ -722,6 +724,7 @@ local_files_remove(pcmk__output_t *out, rsh_fn_t rsh_fn, rcp_fn_t rcp_fn,
     }
 
     free(lf_file);
+    // cppcheck-suppress mismatchAllocDealloc
     g_strfreev(argv);
     return rc;
 }
