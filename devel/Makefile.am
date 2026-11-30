@@ -137,7 +137,7 @@ GLIB_INCL_DEF_CFLAGS = $(shell echo $(GLIB_CFLAGS) 		\
 # -DDEFAULT_CONCURRENT_FENCING_TRUE
 CPPCHECK_ARGS ?=
 
-CPPCHECK_DIRS = replace lib daemons tools
+CPPCHECK_DIRS = lib daemons tools
 CPPCHECK_OUT = $(abs_top_builddir)/cppcheck.out
 
 .PHONY: cppcheck
