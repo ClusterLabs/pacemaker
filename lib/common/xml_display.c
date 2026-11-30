@@ -28,6 +28,7 @@ pcmk__log_xmllib_err(void *ctx, const char *fmt, ...)
     va_list ap;
 
     va_start(ap, fmt);
+    // cppcheck-suppress autovarInvalidDeallocation
     pcmk__if_tracing(
         {
             PCMK__XML_LOG_BASE(LOG_ERR, TRUE,
