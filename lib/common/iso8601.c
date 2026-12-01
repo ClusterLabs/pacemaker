@@ -75,21 +75,6 @@
         ((ABS(usec) < QB_TIME_US_IN_SEC)        \
          && (((sec) == 0) || ((usec) == 0) || (((sec) < 0) == ((usec) < 0))))
 
-/*!
- * \internal
- * \brief Check whether a year is positive and representable by four digits
- *
- * \param[in] year  Year
- *
- * \return \c true if \p year is between 1 and 9999 (inclusive), or \c false
- *         otherwise
- */
-bool
-pcmk__time_valid_year(int year)
-{
-    return (year >= 1) && (year <= 9999);
-}
-
 static bool
 is_leap_year(int year)
 {
