@@ -2054,16 +2054,22 @@ create_fake_resource(const char *rsc_id, const xmlNode *rsc_entry,
 {
     pcmk_resource_t *rsc = NULL;
     xmlNode *xml_rsc = pcmk__xe_create(NULL, PCMK_XE_PRIMITIVE);
+    int rc = pcmk_rc_ok;
+    bool remote_node = false;
 
     pcmk__xe_copy_attrs(xml_rsc, rsc_entry, pcmk__xaf_none);
     pcmk__xe_set(xml_rsc, PCMK_XA_ID, rsc_id);
     pcmk__log_xml_debug(xml_rsc, "Removed resource");
 
-    if (pe__unpack_resource(xml_rsc, &rsc, NULL, scheduler) != pcmk_rc_ok) {
+    remote_node = xml_contains_remote_node(xml_rsc);
+    rc = pe__unpack_resource(xml_rsc, &rsc, NULL, scheduler);
+    pcmk__xml_free(xml_rsc);
+
+    if (rc != pcmk_rc_ok) {
         return NULL;
     }
 
-    if (xml_contains_remote_node(xml_rsc)) {
+    if (remote_node) {
         pcmk_node_t *node;
 
         pcmk__debug("Detected removed remote node %s", rsc_id);
