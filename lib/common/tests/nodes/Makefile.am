@@ -8,17 +8,14 @@
 #
 
 include $(top_srcdir)/mk/common.mk
-include $(top_srcdir)/mk/tap.mk
 include $(top_srcdir)/mk/unittest.mk
 
-# Add "_test" to the end of all test program names to simplify .gitignore.
-check_PROGRAMS = pcmk__find_node_in_list_test
-check_PROGRAMS += pcmk_cib_node_shutdown_test
-check_PROGRAMS += pcmk_foreach_active_resource_test
-check_PROGRAMS += pcmk_node_is_clean_test
-check_PROGRAMS += pcmk_node_is_in_maintenance_test
-check_PROGRAMS += pcmk_node_is_online_test
-check_PROGRAMS += pcmk_node_is_pending_test
-check_PROGRAMS += pcmk_node_is_shutting_down_test
-
-TESTS = $(check_PROGRAMS)
+# Add ".test" to the end of all test program names to simplify .gitignore.
+check_PROGRAMS = pcmk__find_node_in_list.test
+check_PROGRAMS += pcmk_cib_node_shutdown.test
+check_PROGRAMS += pcmk_foreach_active_resource.test
+check_PROGRAMS += pcmk_node_is_clean.test
+check_PROGRAMS += pcmk_node_is_in_maintenance.test
+check_PROGRAMS += pcmk_node_is_online.test
+check_PROGRAMS += pcmk_node_is_pending.test
+check_PROGRAMS += pcmk_node_is_shutting_down.test

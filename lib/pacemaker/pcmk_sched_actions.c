@@ -11,7 +11,6 @@
 
 #include <stdbool.h>                        // bool, true, false
 #include <stdio.h>
-#include <sys/param.h>
 
 #include <glib.h>
 #include <libxml/tree.h>                    // xmlNode

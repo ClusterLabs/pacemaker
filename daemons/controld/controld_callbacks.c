@@ -14,7 +14,6 @@
 #include <stdint.h>             // uint32_t
 #include <stdio.h>              // NULL
 
-#include <sys/param.h>
 #include <string.h>
 
 #include <crm/crm.h>

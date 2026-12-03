@@ -8,13 +8,10 @@
 #
 
 include $(top_srcdir)/mk/common.mk
-include $(top_srcdir)/mk/tap.mk
 include $(top_srcdir)/mk/unittest.mk
 
 LDADD += $(top_builddir)/lib/pengine/libpe_status_test.la
 
-# Add "_test" to the end of all test program names to simplify .gitignore.
-check_PROGRAMS = pe_find_node_any_test
-check_PROGRAMS += pe_find_node_id_test
-
-TESTS = $(check_PROGRAMS)
+# Add ".test" to the end of all test program names to simplify .gitignore.
+check_PROGRAMS = pe_find_node_any.test
+check_PROGRAMS += pe_find_node_id.test

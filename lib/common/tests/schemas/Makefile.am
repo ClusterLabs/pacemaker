@@ -8,26 +8,23 @@
 #
 
 include $(top_srcdir)/mk/common.mk
-include $(top_srcdir)/mk/tap.mk
 include $(top_srcdir)/mk/unittest.mk
 
 CFLAGS += -DPCMK__TEST_SCHEMA_DIR='"$(abs_builddir)/schemas"'
 
-# Add "_test" to the end of all test program names to simplify .gitignore.
+# Add ".test" to the end of all test program names to simplify .gitignore.
 
 # These tests share a schema subdirectory
-SHARED_SCHEMA_TESTS = pcmk__build_schema_xml_node_test
-SHARED_SCHEMA_TESTS += pcmk__cmp_schemas_by_name_test
-SHARED_SCHEMA_TESTS += pcmk__get_schema_test
-SHARED_SCHEMA_TESTS += pcmk__schema_files_later_than_test
-SHARED_SCHEMA_TESTS += pcmk__schema_init_test
+SHARED_SCHEMA_TESTS = pcmk__build_schema_xml_node.test
+SHARED_SCHEMA_TESTS += pcmk__cmp_schemas_by_name.test
+SHARED_SCHEMA_TESTS += pcmk__get_schema.test
+SHARED_SCHEMA_TESTS += pcmk__schema_files_later_than.test
+SHARED_SCHEMA_TESTS += pcmk__schema_init.test
 
 # This test has its own schema directory
-FIND_X_0_SCHEMA_TEST =	pcmk__find_x_0_schema_test
+FIND_X_0_SCHEMA_TEST =	pcmk__find_x_0_schema.test
 
 check_PROGRAMS =	$(SHARED_SCHEMA_TESTS) $(FIND_X_0_SCHEMA_TEST)
-
-TESTS = $(check_PROGRAMS)
 
 $(SHARED_SCHEMA_TESTS): setup-schema-dir
 
@@ -82,6 +79,5 @@ setup-find_x_0-schema-dir:
 		ln -sf ../$$f $$(basename $$f); \
 	  done )
 
-.PHONY: clean-local
 clean-local:
 	-rm -rf schemas

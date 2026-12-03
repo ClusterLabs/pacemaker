@@ -13,7 +13,6 @@
 #include <stdbool.h>
 #include <stdint.h>                     // uint64_t
 #include <string.h>
-#include <sys/param.h>
 #include <time.h>
 
 #include <crm/crm.h>

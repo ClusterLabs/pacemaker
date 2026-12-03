@@ -10,7 +10,6 @@
 #include <crm_internal.h>
 
 #include <inttypes.h>               // PRIx64
-#include <sys/param.h>
 #include <stdio.h>
 #include <stdint.h>                 // uint8_t, uint64_t
 #include <string.h>

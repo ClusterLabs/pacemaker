@@ -8,23 +8,20 @@
 #
 
 include $(top_srcdir)/mk/common.mk
-include $(top_srcdir)/mk/tap.mk
 include $(top_srcdir)/mk/unittest.mk
 
-# Add "_test" to the end of all test program names to simplify .gitignore.
-check_PROGRAMS = pcmk__cmp_by_type_test
-check_PROGRAMS += pcmk__evaluate_attr_expression_test
-check_PROGRAMS += pcmk__evaluate_date_expression_test
-check_PROGRAMS += pcmk__evaluate_date_spec_test
-check_PROGRAMS += pcmk__evaluate_condition_test
-check_PROGRAMS += pcmk__evaluate_op_expression_test
-check_PROGRAMS += pcmk__evaluate_rsc_expression_test
-check_PROGRAMS += pcmk__parse_combine_test
-check_PROGRAMS += pcmk__parse_comparison_test
-check_PROGRAMS += pcmk__parse_source_test
-check_PROGRAMS += pcmk__parse_type_test
-check_PROGRAMS += pcmk__replace_submatches_test
-check_PROGRAMS += pcmk__unpack_duration_test
-check_PROGRAMS += pcmk_evaluate_rule_test
-
-TESTS = $(check_PROGRAMS)
+# Add ".test" to the end of all test program names to simplify .gitignore.
+check_PROGRAMS = pcmk__cmp_by_type.test
+check_PROGRAMS += pcmk__evaluate_attr_expression.test
+check_PROGRAMS += pcmk__evaluate_date_expression.test
+check_PROGRAMS += pcmk__evaluate_date_spec.test
+check_PROGRAMS += pcmk__evaluate_condition.test
+check_PROGRAMS += pcmk__evaluate_op_expression.test
+check_PROGRAMS += pcmk__evaluate_rsc_expression.test
+check_PROGRAMS += pcmk__parse_combine.test
+check_PROGRAMS += pcmk__parse_comparison.test
+check_PROGRAMS += pcmk__parse_source.test
+check_PROGRAMS += pcmk__parse_type.test
+check_PROGRAMS += pcmk__replace_submatches.test
+check_PROGRAMS += pcmk__unpack_duration.test
+check_PROGRAMS += pcmk_evaluate_rule.test

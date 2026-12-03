@@ -9,7 +9,6 @@
 
 #include <crm_internal.h>
 
-#include <sys/param.h>
 #include <stdio.h>
 #include <sys/types.h>
 #include <sys/stat.h>

@@ -10,7 +10,6 @@
 #include <crm_internal.h>
 
 #include <stdbool.h>
-#include <sys/param.h>
 #include <crm/crm.h>
 #include <crm/cib.h>
 #include <crm/lrmd.h>               // lrmd_event_data_t, lrmd_free_event()

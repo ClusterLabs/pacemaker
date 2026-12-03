@@ -9,8 +9,6 @@
 
 #include <crm_internal.h>
 
-#include <sys/param.h>
-
 #include <crm/crm.h>
 
 #include <stdbool.h>

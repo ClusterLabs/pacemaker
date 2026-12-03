@@ -10,7 +10,6 @@
 #include <crm_internal.h>
 
 #include <stdbool.h>
-#include <sys/param.h>
 #include <sys/stat.h>
 
 #include <crm/crm.h>

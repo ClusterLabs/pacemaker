@@ -1,5 +1,5 @@
 #
-# Copyright 2024 the Pacemaker project contributors
+# Copyright 2024-2026 the Pacemaker project contributors
 #
 # The version control history for this file may have further details.
 #
@@ -8,12 +8,9 @@
 #
 
 include $(top_srcdir)/mk/common.mk
-include $(top_srcdir)/mk/tap.mk
 include $(top_srcdir)/mk/unittest.mk
 
-# Add "_test" to the end of all test program names to simplify .gitignore.
-check_PROGRAMS = pcmk_is_probe_test
-check_PROGRAMS += pcmk_xe_is_probe_test
-check_PROGRAMS += pcmk_xe_mask_probe_failure_test
-
-TESTS = $(check_PROGRAMS)
+# Add ".test" to the end of all test program names to simplify .gitignore.
+check_PROGRAMS = pcmk_is_probe.test
+check_PROGRAMS += pcmk_xe_is_probe.test
+check_PROGRAMS += pcmk_xe_mask_probe_failure.test

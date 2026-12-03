@@ -8,30 +8,27 @@
 #
 
 include $(top_srcdir)/mk/common.mk
-include $(top_srcdir)/mk/tap.mk
 include $(top_srcdir)/mk/unittest.mk
 
-# Add "_test" to the end of all test program names to simplify .gitignore.
-check_PROGRAMS = pcmk__add_word_test
-check_PROGRAMS += pcmk__btoa_test
-check_PROGRAMS += pcmk__compress_test
-check_PROGRAMS += pcmk__g_strcat_test
-check_PROGRAMS += pcmk__numeric_strcasecmp_test
-check_PROGRAMS += pcmk__parse_bool_test
-check_PROGRAMS += pcmk__parse_ll_range_test
-check_PROGRAMS += pcmk__parse_ms_test
-check_PROGRAMS += pcmk__s_test
-check_PROGRAMS += pcmk__scan_double_test
-check_PROGRAMS += pcmk__scan_ll_test
-check_PROGRAMS += pcmk__scan_min_int_test
-check_PROGRAMS += pcmk__scan_port_test
-check_PROGRAMS += pcmk__str_any_of_test
-check_PROGRAMS += pcmk__str_in_list_test
-check_PROGRAMS += pcmk__str_table_dup_test
-check_PROGRAMS += pcmk__str_update_test
-check_PROGRAMS += pcmk__strcmp_test
-check_PROGRAMS += pcmk__strkey_table_test
-check_PROGRAMS += pcmk__strikey_table_test
-check_PROGRAMS += pcmk__uint_from_hash_test
-
-TESTS = $(check_PROGRAMS)
+# Add ".test" to the end of all test program names to simplify .gitignore.
+check_PROGRAMS = pcmk__add_word.test
+check_PROGRAMS += pcmk__btoa.test
+check_PROGRAMS += pcmk__compress.test
+check_PROGRAMS += pcmk__g_strcat.test
+check_PROGRAMS += pcmk__numeric_strcasecmp.test
+check_PROGRAMS += pcmk__parse_bool.test
+check_PROGRAMS += pcmk__parse_ll_range.test
+check_PROGRAMS += pcmk__parse_ms.test
+check_PROGRAMS += pcmk__s.test
+check_PROGRAMS += pcmk__scan_double.test
+check_PROGRAMS += pcmk__scan_ll.test
+check_PROGRAMS += pcmk__scan_min_int.test
+check_PROGRAMS += pcmk__scan_port.test
+check_PROGRAMS += pcmk__str_any_of.test
+check_PROGRAMS += pcmk__str_in_list.test
+check_PROGRAMS += pcmk__str_table_dup.test
+check_PROGRAMS += pcmk__str_update.test
+check_PROGRAMS += pcmk__strcmp.test
+check_PROGRAMS += pcmk__strkey_table.test
+check_PROGRAMS += pcmk__strikey_table.test
+check_PROGRAMS += pcmk__uint_from_hash.test

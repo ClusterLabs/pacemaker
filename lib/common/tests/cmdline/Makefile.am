@@ -8,12 +8,9 @@
 #
 
 include $(top_srcdir)/mk/common.mk
-include $(top_srcdir)/mk/tap.mk
 include $(top_srcdir)/mk/unittest.mk
 
-# Add "_test" to the end of all test program names to simplify .gitignore.
-check_PROGRAMS = pcmk__cmdline_preproc_test
-check_PROGRAMS += pcmk__new_common_args_test
-check_PROGRAMS += pcmk__quote_cmdline_test
-
-TESTS = $(check_PROGRAMS)
+# Add ".test" to the end of all test program names to simplify .gitignore.
+check_PROGRAMS = pcmk__cmdline_preproc.test
+check_PROGRAMS += pcmk__new_common_args.test
+check_PROGRAMS += pcmk__quote_cmdline.test

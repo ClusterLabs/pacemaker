@@ -166,7 +166,6 @@ is no ``lib/common/tests/acls`` directory.
   .. code-block:: none
 
      include $(top_srcdir)/mk/common.mk
-     include $(top_srcdir)/mk/tap.mk
      include $(top_srcdir)/mk/unittest.mk
 
 * If necessary, settings from those includes can be overridden like so:

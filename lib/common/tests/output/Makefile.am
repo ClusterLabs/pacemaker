@@ -8,18 +8,15 @@
 #
 
 include $(top_srcdir)/mk/common.mk
-include $(top_srcdir)/mk/tap.mk
 include $(top_srcdir)/mk/unittest.mk
 
-# Add "_test" to the end of all test program names to simplify .gitignore.
-check_PROGRAMS = pcmk__call_message_test
-check_PROGRAMS += pcmk__output_and_clear_error_test
-check_PROGRAMS += pcmk__output_free_test
-check_PROGRAMS += pcmk__output_new_test
-check_PROGRAMS += pcmk__register_format_test
-check_PROGRAMS += pcmk__register_formats_test
-check_PROGRAMS += pcmk__register_message_test
-check_PROGRAMS += pcmk__register_messages_test
-check_PROGRAMS += pcmk__unregister_formats_test
-
-TESTS = $(check_PROGRAMS)
+# Add ".test" to the end of all test program names to simplify .gitignore.
+check_PROGRAMS = pcmk__call_message.test
+check_PROGRAMS += pcmk__output_and_clear_error.test
+check_PROGRAMS += pcmk__output_free.test
+check_PROGRAMS += pcmk__output_new.test
+check_PROGRAMS += pcmk__register_format.test
+check_PROGRAMS += pcmk__register_formats.test
+check_PROGRAMS += pcmk__register_message.test
+check_PROGRAMS += pcmk__register_messages.test
+check_PROGRAMS += pcmk__unregister_formats.test

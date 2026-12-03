@@ -8,17 +8,14 @@
 #
 
 include $(top_srcdir)/mk/common.mk
-include $(top_srcdir)/mk/tap.mk
 include $(top_srcdir)/mk/unittest.mk
 
-# Add "_test" to the end of all test program names to simplify .gitignore.
-check_PROGRAMS = pcmk__add_time_from_xml_test
-check_PROGRAMS += pcmk__readable_interval_test
-check_PROGRAMS += pcmk__set_time_if_earlier_test
-check_PROGRAMS += pcmk__time_add_days_test
-check_PROGRAMS += pcmk__time_add_seconds_test
-check_PROGRAMS += pcmk__time_add_years_test
-check_PROGRAMS += pcmk__time_format_hr_test
-check_PROGRAMS += pcmk__time_parse_duration_test
-
-TESTS = $(check_PROGRAMS)
+# Add ".test" to the end of all test program names to simplify .gitignore.
+check_PROGRAMS = pcmk__add_time_from_xml.test
+check_PROGRAMS += pcmk__readable_interval.test
+check_PROGRAMS += pcmk__set_time_if_earlier.test
+check_PROGRAMS += pcmk__time_add_days.test
+check_PROGRAMS += pcmk__time_add_seconds.test
+check_PROGRAMS += pcmk__time_add_years.test
+check_PROGRAMS += pcmk__time_format_hr.test
+check_PROGRAMS += pcmk__time_parse_duration.test

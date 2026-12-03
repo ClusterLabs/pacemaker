@@ -8,14 +8,11 @@
 #
 
 include $(top_srcdir)/mk/common.mk
-include $(top_srcdir)/mk/tap.mk
 include $(top_srcdir)/mk/unittest.mk
 
-# Add "_test" to the end of all test program names to simplify .gitignore.
-check_PROGRAMS = crm_generate_ra_key_test
-check_PROGRAMS += crm_parse_agent_spec_test
-check_PROGRAMS += pcmk__effective_rc_test
-check_PROGRAMS += pcmk_get_ra_caps_test
-check_PROGRAMS += pcmk_stonith_param_test
-
-TESTS = $(check_PROGRAMS)
+# Add ".test" to the end of all test program names to simplify .gitignore.
+check_PROGRAMS = crm_generate_ra_key.test
+check_PROGRAMS += crm_parse_agent_spec.test
+check_PROGRAMS += pcmk__effective_rc.test
+check_PROGRAMS += pcmk_get_ra_caps.test
+check_PROGRAMS += pcmk_stonith_param.test
