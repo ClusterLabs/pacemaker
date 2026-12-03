@@ -48,7 +48,7 @@ enum cib__op_attr {
     //! No special attributes
     cib__op_attr_none           = 0,
 
-    //! Modifies CIB
+    //! May modify state (of the CIB itself or of the CIB manager)
     cib__op_attr_modifies       = (UINT32_C(1) << 1),
 
     //! Requires privileges
@@ -93,8 +93,17 @@ enum cib__op_type {
     cib__op_upgrade,
 };
 
-typedef int (*cib__op_fn_t)(const char *, int, const char *, xmlNode *,
-                            xmlNode *, xmlNode **, xmlNode **);
+/* A cib__op_fn_t must not alter the document private data except for adding to
+ * the deleted_objs list, and (*cib)->doc must point to the same value before
+ * and after the function call. This allows us to make the useful assumptions
+ * that change tracking and ACLs remain enabled if they were enabled initially,
+ * and that any ACLs are still unpacked in the xml_doc_private_t:acls list.
+ *
+ * *cib should be the root element of its document. A cib__op_fn_t may free and
+ * replace *cib, but the replacement must become the root of the original
+ * document.
+ */
+typedef int (*cib__op_fn_t)(xmlNode *request, xmlNode **cib, xmlNode **output);
 
 typedef struct {
     const char *name;
@@ -122,7 +131,7 @@ typedef struct {
 struct timer_rec_s {
     int call_id;
     int timeout;
-    guint ref;
+    unsigned int ref;
     cib_t *cib;
 };
 
@@ -178,16 +187,15 @@ cib__client_triggers_refresh(const char *name)
 }
 
 int cib__get_notify_patchset(const xmlNode *msg, const xmlNode **patchset);
+xmlNode *cib__get_calldata(const xmlNode *request);
+void cib__set_calldata(xmlNode *request, xmlNode *data);
 
-int cib__perform_query(const char *op, uint32_t call_options, cib__op_fn_t fn,
-                       const char *section, xmlNode *req, xmlNode *input,
-                       xmlNode **current_cib, xmlNode **output);
+int cib__perform_op_ro(cib__op_fn_t fn, xmlNode *req, xmlNode **current_cib,
+                       xmlNode **output);
 
-int cib_perform_op(enum cib_variant variant, const char *op,
-                   uint32_t call_options, cib__op_fn_t fn, const char *section,
-                   xmlNode *req, xmlNode *input, bool manage_counters,
-                   bool *config_changed, xmlNode **current_cib,
-                   xmlNode **result_cib, xmlNode **diff, xmlNode **output);
+int cib__perform_op_rw(enum cib_variant variant, cib__op_fn_t fn, xmlNode *req,
+                       bool *config_changed, xmlNode **cib, xmlNode **diff,
+                       xmlNode **output);
 
 int cib__create_op(cib_t *cib, const char *op, const char *host,
                    const char *section, xmlNode *data, int call_options,
@@ -197,45 +205,19 @@ int cib__create_op(cib_t *cib, const char *op, const char *host,
 int cib__extend_transaction(cib_t *cib, xmlNode *request);
 
 void cib_native_callback(cib_t * cib, xmlNode * msg, int call_id, int rc);
-void cib_native_notify(gpointer data, gpointer user_data);
+void cib_native_notify(void *data, void *user_data);
 
 int cib__get_operation(const char *op, const cib__operation_t **operation);
 
-int cib__process_apply_patch(const char *op, int options, const char *section,
-                             xmlNode *req, xmlNode *input, xmlNode **cib,
-                             xmlNode **answer);
-
-int cib__process_bump(const char *op, int options, const char *section,
-                      xmlNode *req, xmlNode *input, xmlNode **cib,
-                      xmlNode **answer);
-
-int cib__process_create(const char *op, int options, const char *section,
-                        xmlNode *req, xmlNode *input, xmlNode **cib,
-                        xmlNode **answer);
-
-int cib__process_delete(const char *op, int options, const char *section,
-                        xmlNode *req, xmlNode *input, xmlNode **cib,
-                        xmlNode **answer);
-
-int cib__process_erase(const char *op, int options, const char *section,
-                       xmlNode *req, xmlNode *input, xmlNode **cib,
-                       xmlNode **answer);
-
-int cib__process_modify(const char *op, int options, const char *section,
-                        xmlNode *req, xmlNode *input, xmlNode **cib,
-                        xmlNode **answer);
-
-int cib__process_query(const char *op, int options, const char *section,
-                       xmlNode *req, xmlNode *input, xmlNode **cib,
-                       xmlNode **answer);
-
-int cib__process_replace(const char *op, int options, const char *section,
-                         xmlNode *req, xmlNode *input, xmlNode **cib,
-                         xmlNode **answer);
-
-int cib__process_upgrade(const char *op, int options, const char *section,
-                         xmlNode *req, xmlNode *input, xmlNode **cib,
-                         xmlNode **answer);
+int cib__process_apply_patch(xmlNode *req, xmlNode **cib, xmlNode **answer);
+int cib__process_bump(xmlNode *req, xmlNode **cib, xmlNode **answer);
+int cib__process_create(xmlNode *req, xmlNode **cib, xmlNode **answer);
+int cib__process_delete(xmlNode *req, xmlNode **cib, xmlNode **answer);
+int cib__process_erase(xmlNode *req, xmlNode **cib, xmlNode **answer);
+int cib__process_modify(xmlNode *req, xmlNode **cib, xmlNode **answer);
+int cib__process_query(xmlNode *req, xmlNode **cib, xmlNode **answer);
+int cib__process_replace(xmlNode *req, xmlNode **cib, xmlNode **answer);
+int cib__process_upgrade(xmlNode *req, xmlNode **cib, xmlNode **answer);
 
 int cib_internal_op(cib_t * cib, const char *op, const char *host,
                     const char *section, xmlNode * data,

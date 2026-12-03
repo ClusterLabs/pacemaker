@@ -9,14 +9,27 @@
 
 #include <crm_internal.h>
 
-#include <stdbool.h>                        // bool, true, false
-#include <stdint.h>
+#include <stdarg.h>                     // va_arg, va_list
+#include <stdbool.h>                    // bool, true, false
+#include <stddef.h>                     // NULL
+#include <stdint.h>                     // uint32_t
+#include <stdlib.h>                     // free
+#include <string.h>                     // strchr
 
-#include <crm/pengine/status.h>
-#include <crm/pengine/internal.h>
-#include <crm/common/xml.h>
-#include <crm/common/output.h>
-#include <pe_status_private.h>
+#include <glib.h>                       // g_*, etc.
+#include <libxml/tree.h>                // xmlNode
+
+#include <crm/common/logging.h>         // CRM_CHECK
+#include <crm/common/options.h>         // PCMK_META_ORDERED
+#include <crm/common/output.h>          // pcmk_show_*
+#include <crm/common/results.h>         // pcmk_rc_*
+#include <crm/common/roles.h>           // pcmk_role_*, rsc_role_e
+#include <crm/common/scheduler.h>       // pcmk_resource_t
+#include <crm/common/xml.h>             // PCMK_XA_*, PCMK_XE_*, etc.
+#include <crm/pengine/internal.h>       // pe__*, etc.
+#include <crm/pengine/status.h>         // rsc_printable_id
+
+#include "pe_status_private.h"          // pe__group_max_per_node, etc.
 
 typedef struct {
     pcmk_resource_t *last_child;    // Last group member
@@ -99,10 +112,8 @@ inactive_resources(pcmk_resource_t *rsc)
 {
     int retval = 0;
 
-    for (GList *gIter = rsc->priv->children;
-         gIter != NULL; gIter = gIter->next) {
-
-        pcmk_resource_t *child_rsc = (pcmk_resource_t *) gIter->data;
+    for (GList *iter = rsc->priv->children; iter != NULL; iter = iter->next) {
+        pcmk_resource_t *child_rsc = iter->data;
 
         if (!child_rsc->priv->fns->active(child_rsc, true)) {
             retval++;
@@ -239,10 +250,8 @@ group_active(const pcmk_resource_t *rsc, bool all)
     gboolean c_all = TRUE;
     gboolean c_any = FALSE;
 
-    for (GList *gIter = rsc->priv->children;
-         gIter != NULL; gIter = gIter->next) {
-
-        pcmk_resource_t *child_rsc = (pcmk_resource_t *) gIter->data;
+    for (GList *iter = rsc->priv->children; iter != NULL; iter = iter->next) {
+        pcmk_resource_t *child_rsc = iter->data;
 
         if (child_rsc->priv->fns->active(child_rsc, all)) {
             c_any = TRUE;
@@ -285,33 +294,31 @@ pe__group_xml(pcmk__output_t *out, va_list args)
         return rc;
     }
 
-    for (GList *gIter = rsc->priv->children;
-         gIter != NULL; gIter = gIter->next) {
-
-        pcmk_resource_t *child_rsc = (pcmk_resource_t *) gIter->data;
+    for (GList *iter = rsc->priv->children; iter != NULL; iter = iter->next) {
+        pcmk_resource_t *child_rsc = iter->data;
 
         if (skip_child_rsc(rsc, child_rsc, parent_passes, only_rsc, show_opts)) {
             continue;
         }
 
         if (rc == pcmk_rc_no_output) {
-            char *count = pcmk__itoa(g_list_length(gIter));
+            xmlNode *xml = NULL;
             const char *maintenance = pcmk__flag_text(rsc->flags,
                                                       pcmk__rsc_maintenance);
             const char *managed = pcmk__flag_text(rsc->flags,
                                                   pcmk__rsc_managed);
-            const char *disabled = pcmk__btoa(pe__resource_is_disabled(rsc));
 
-            rc = pe__name_and_nvpairs_xml(out, true, PCMK_XE_GROUP,
-                                          PCMK_XA_ID, rsc->id,
-                                          PCMK_XA_NUMBER_RESOURCES, count,
-                                          PCMK_XA_MAINTENANCE, maintenance,
-                                          PCMK_XA_MANAGED, managed,
-                                          PCMK_XA_DISABLED, disabled,
-                                          PCMK_XA_DESCRIPTION, desc,
-                                          NULL);
-            free(count);
-            pcmk__assert(rc == pcmk_rc_ok);
+            xml = pcmk__output_xml_create_parent(out, PCMK_XE_GROUP);
+            pcmk__xe_set(xml, PCMK_XA_ID, rsc->id);
+            pcmk__xe_set_int(xml, PCMK_XA_NUMBER_RESOURCES,
+                             g_list_length(iter));
+            pcmk__xe_set(xml, PCMK_XA_MAINTENANCE, maintenance);
+            pcmk__xe_set(xml, PCMK_XA_MANAGED, managed);
+            pcmk__xe_set_bool(xml, PCMK_XA_DISABLED,
+                              pe__resource_is_disabled(rsc));
+            pcmk__xe_set(xml, PCMK_XA_DESCRIPTION, desc);
+
+            rc = pcmk_rc_ok;
         }
 
         out->message(out, (const char *) child_rsc->priv->xml->name,
@@ -369,9 +376,10 @@ pe__group_default(pcmk__output_t *out, va_list args)
         }
 
     } else {
-        for (GList *gIter = rsc->priv->children;
-             gIter != NULL; gIter = gIter->next) {
-            pcmk_resource_t *child_rsc = (pcmk_resource_t *) gIter->data;
+        for (GList *iter = rsc->priv->children; iter != NULL;
+             iter = iter->next) {
+
+            pcmk_resource_t *child_rsc = iter->data;
 
             if (skip_child_rsc(rsc, child_rsc, parent_passes, only_rsc, show_opts)) {
                 continue;
@@ -386,7 +394,7 @@ pe__group_default(pcmk__output_t *out, va_list args)
         }
     }
 
-	PCMK__OUTPUT_LIST_FOOTER(out, rc);
+    PCMK__OUTPUT_LIST_FOOTER(out, rc);
 
     return rc;
 }
@@ -406,10 +414,8 @@ group_resource_state(const pcmk_resource_t *rsc, bool current)
 {
     enum rsc_role_e group_role = pcmk_role_unknown;
 
-    for (GList *gIter = rsc->priv->children;
-         gIter != NULL; gIter = gIter->next) {
-
-        pcmk_resource_t *child_rsc = (pcmk_resource_t *) gIter->data;
+    for (GList *iter = rsc->priv->children; iter != NULL; iter = iter->next) {
+        pcmk_resource_t *child_rsc = iter->data;
         enum rsc_role_e role = child_rsc->priv->fns->state(child_rsc,
                                                            current);
 

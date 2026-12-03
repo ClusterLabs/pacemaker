@@ -9,14 +9,30 @@
 
 #include <crm_internal.h>
 
-#include <stdbool.h>                        // bool, true, false
-#include <stdint.h>
+#include <stdarg.h>                     // va_arg, va_list
+#include <stdbool.h>                    // bool, true, false
+#include <stddef.h>                     // NULL
+#include <stdint.h>                     // uint32_t, uint64_t
+#include <stdlib.h>                     // free
+#include <string.h>                     // strcmp, strchr
 
-#include <crm/pengine/status.h>
-#include <crm/pengine/internal.h>
-#include <pe_status_private.h>
-#include <crm/common/xml.h>
-#include <crm/common/output.h>
+#include <glib.h>                       // g_*, G*, FALSE, MAX, MIN, TRUE, etc.
+#include <libxml/tree.h>                // xmlNode
+#include <qb/qblog.h>                   // LOG_TRACE
+
+#include <crm/common/actions.h>         // PCMK_ACTION_*
+#include <crm/common/logging.h>         // CRM_CHECK
+#include <crm/common/options.h>         // PCMK_META_*
+#include <crm/common/output.h>          // pcmk_show_*
+#include <crm/common/results.h>         // crm_exit_str, pcmk_rc_*
+#include <crm/common/roles.h>           // pcmk_role_*, PCMK_ROLE_*, etc.
+#include <crm/common/scheduler.h>       // pcmk_node_t, pcmk_scheduler_t, etc.
+#include <crm/common/scores.h>          // PCMK_SCORE_INFINITY
+#include <crm/common/xml.h>             // PCMK_XA_*, PCMK_XE_*, etc.
+#include <crm/pengine/internal.h>       // pe__*, etc.
+#include <crm/pengine/status.h>         // rsc_printable_id
+
+#include "pe_status_private.h"          // pe__action_notif_pseudo_ops, etc.
 
 typedef struct {
     int clone_max;
@@ -115,7 +131,8 @@ sorted_hash_table_values(GHashTable *table)
 {
     GList *retval = NULL;
     GHashTableIter iter;
-    gpointer key, value;
+    void *key = NULL;
+    void *value = NULL;
 
     g_hash_table_iter_init(&iter, table);
     while (g_hash_table_iter_next(&iter, &key, &value)) {
@@ -133,7 +150,8 @@ nodes_with_status(GHashTable *table, const char *status)
 {
     GList *retval = NULL;
     GHashTableIter iter;
-    gpointer key, value;
+    void *key = NULL;
+    void *value = NULL;
 
     g_hash_table_iter_init(&iter, table);
     while (g_hash_table_iter_next(&iter, &key, &value)) {
@@ -211,8 +229,8 @@ pe__force_anon(const char *standard, pcmk_resource_t *rsc, const char *rid,
                           "anonymous clones", rsc->id, standard, rid);
 
         clone_data->clone_node_max = 1;
-        clone_data->clone_max = QB_MIN(clone_data->clone_max,
-                                       g_list_length(scheduler->nodes));
+        clone_data->clone_max = MIN(clone_data->clone_max,
+                                    g_list_length(scheduler->nodes));
     }
 }
 
@@ -220,8 +238,7 @@ pcmk_resource_t *
 pe__create_clone_child(pcmk_resource_t *rsc, pcmk_scheduler_t *scheduler)
 {
     bool removed = false;
-    char *inc_num = NULL;
-    char *inc_max = NULL;
+    char *max_instances = NULL;
     pcmk_resource_t *child_rsc = NULL;
     xmlNode *child_copy = NULL;
     clone_variant_data_t *clone_data = NULL;
@@ -237,13 +254,11 @@ pe__create_clone_child(pcmk_resource_t *rsc, pcmk_scheduler_t *scheduler)
         removed = true;
     }
 
-    // Allocate instance numbers in numerical order (starting at 0)
-    inc_num = pcmk__itoa(clone_data->total_clones);
-    inc_max = pcmk__itoa(clone_data->clone_max);
-
     // Set PCMK__META_CLONE in a copy, not the original element
     child_copy = pcmk__xml_copy(NULL, clone_data->xml_obj_child);
-    pcmk__xe_set(child_copy, PCMK__META_CLONE, inc_num);
+
+    // Allocate instance numbers in numerical order (starting at 0)
+    pcmk__xe_set_int(child_copy, PCMK__META_CLONE, clone_data->total_clones);
 
     if (pe__unpack_resource(child_copy, &child_rsc, rsc,
                             scheduler) != pcmk_rc_ok) {
@@ -260,14 +275,13 @@ pe__create_clone_child(pcmk_resource_t *rsc, pcmk_scheduler_t *scheduler)
         pe__set_resource_flags_recursive(child_rsc, pcmk__rsc_removed);
     }
 
-    pcmk__insert_meta(child_rsc->priv, PCMK_META_CLONE_MAX, inc_max);
+    max_instances = pcmk__itoa(clone_data->clone_max);
+    pcmk__insert_meta(child_rsc->priv, PCMK_META_CLONE_MAX, max_instances);
     pcmk__rsc_trace(rsc, "Added %s instance %s", rsc->id, child_rsc->id);
 
-  bail:
-    free(inc_num);
-    free(inc_max);
+bail:
+    free(max_instances);
     pcmk__xml_free(child_copy);
-
     return child_rsc;
 }
 
@@ -358,7 +372,7 @@ clone_unpack(pcmk_resource_t *rsc)
      * @TODO Exclude bundle nodes when counting
      */
     clone_data->clone_max = unpack_meta_int(rsc, PCMK_META_CLONE_MAX, NULL,
-                                            QB_MAX(1, num_nodes));
+                                            MAX(1, num_nodes));
 
     if (pcmk__is_true(g_hash_table_lookup(rsc->priv->meta,
                                           PCMK_META_ORDERED))) {
@@ -445,10 +459,8 @@ clone_unpack(pcmk_resource_t *rsc)
 bool
 clone_active(const pcmk_resource_t *rsc, bool all)
 {
-    for (GList *gIter = rsc->priv->children;
-         gIter != NULL; gIter = gIter->next) {
-
-        pcmk_resource_t *child_rsc = (pcmk_resource_t *) gIter->data;
+    for (GList *iter = rsc->priv->children; iter != NULL; iter = iter->next) {
+        pcmk_resource_t *child_rsc = iter->data;
         bool child_active = child_rsc->priv->fns->active(child_rsc, all);
 
         if (all == FALSE && child_active) {
@@ -497,36 +509,53 @@ configured_role(pcmk_resource_t *rsc)
     return role;
 }
 
-bool
-is_set_recursive(const pcmk_resource_t *rsc, long long flag, bool any)
+/*!
+ * \internal
+ * \brief Check whether a resource and all of its descendants are managed
+ *
+ * \param[in] rsc  Resource
+ *
+ * \return \c true if \p rsc and all of its descendants are managed, or \c false
+ *         otherwise
+ */
+static bool
+rsc_managed_recursive(const pcmk_resource_t *rsc)
 {
-    bool all = !any;
+    if (!pcmk__is_set(rsc->flags, pcmk__rsc_managed)) {
+        return false;
+    }
 
+    for (const GList *iter = rsc->priv->children; iter != NULL;
+         iter = iter->next) {
+
+        const pcmk_resource_t *child_rsc = iter->data;
+
+        if (!rsc_managed_recursive(child_rsc)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool
+pcmk__is_set_recursive(const pcmk_resource_t *rsc, uint64_t flag)
+{
     if (pcmk__is_set(rsc->flags, flag)) {
-        if(any) {
-            return TRUE;
-        }
-    } else if(all) {
-        return FALSE;
+        return true;
     }
 
-    for (GList *gIter = rsc->priv->children;
-         gIter != NULL; gIter = gIter->next) {
+    for (const GList *iter = rsc->priv->children; iter != NULL;
+         iter = iter->next) {
 
-        if(is_set_recursive(gIter->data, flag, any)) {
-            if(any) {
-                return TRUE;
-            }
+        const pcmk_resource_t *child_rsc = iter->data;
 
-        } else if(all) {
-            return FALSE;
+        if (pcmk__is_set_recursive(child_rsc, flag)) {
+            return true;
         }
     }
 
-    if(all) {
-        return TRUE;
-    }
-    return FALSE;
+    return false;
 }
 
 PCMK__OUTPUT_ARGS("clone", "uint32_t", "pcmk_resource_t *", "GList *",
@@ -554,12 +583,10 @@ pe__clone_xml(pcmk__output_t *out, va_list args)
                            && pcmk__str_in_list(rsc->id, only_rsc,
                                                 pcmk__str_star_matches));
 
-    all = g_list_prepend(all, (gpointer) "*");
+    all = g_list_prepend(all, (void *) "*");
 
-    for (GList *gIter = rsc->priv->children;
-         gIter != NULL; gIter = gIter->next) {
-
-        pcmk_resource_t *child_rsc = (pcmk_resource_t *) gIter->data;
+    for (GList *iter = rsc->priv->children; iter != NULL; iter = iter->next) {
+        pcmk_resource_t *child_rsc = iter->data;
 
         if (pcmk__rsc_filtered_by_node(child_rsc, only_node)) {
             continue;
@@ -571,6 +598,7 @@ pe__clone_xml(pcmk__output_t *out, va_list args)
         }
 
         if (!printed_header) {
+            xmlNode *xml = NULL;
             const char *multi_state = pcmk__flag_text(rsc->flags,
                                                       pcmk__rsc_promotable);
             const char *unique = pcmk__flag_text(rsc->flags, pcmk__rsc_unique);
@@ -578,7 +606,6 @@ pe__clone_xml(pcmk__output_t *out, va_list args)
                                                       pcmk__rsc_maintenance);
             const char *managed = pcmk__flag_text(rsc->flags,
                                                   pcmk__rsc_managed);
-            const char *disabled = pcmk__btoa(pe__resource_is_disabled(rsc));
             const char *failed = pcmk__flag_text(rsc->flags, pcmk__rsc_failed);
             const char *ignored = pcmk__flag_text(rsc->flags,
                                                   pcmk__rsc_ignore_failure);
@@ -587,21 +614,21 @@ pe__clone_xml(pcmk__output_t *out, va_list args)
 
             printed_header = TRUE;
 
-            rc = pe__name_and_nvpairs_xml(out, true, PCMK_XE_CLONE,
-                                          PCMK_XA_ID, rsc->id,
-                                          PCMK_XA_MULTI_STATE, multi_state,
-                                          PCMK_XA_UNIQUE, unique,
-                                          PCMK_XA_MAINTENANCE, maintenance,
-                                          PCMK_XA_MANAGED, managed,
-                                          PCMK_XA_DISABLED, disabled,
-                                          PCMK_XA_FAILED, failed,
-                                          PCMK_XA_FAILURE_IGNORED, ignored,
-                                          PCMK_XA_TARGET_ROLE, target_role,
-                                          PCMK_XA_DESCRIPTION, desc,
-                                          NULL);
-            pcmk__assert(rc == pcmk_rc_ok);
+            xml = pcmk__output_xml_create_parent(out, PCMK_XE_CLONE);
+            pcmk__xe_set(xml, PCMK_XA_ID, rsc->id);
+            pcmk__xe_set(xml, PCMK_XA_MULTI_STATE, multi_state);
+            pcmk__xe_set(xml, PCMK_XA_UNIQUE, unique);
+            pcmk__xe_set(xml, PCMK_XA_MAINTENANCE, maintenance);
+            pcmk__xe_set(xml, PCMK_XA_MANAGED, managed);
+            pcmk__xe_set_bool(xml, PCMK_XA_DISABLED,
+                              pe__resource_is_disabled(rsc));
+            pcmk__xe_set(xml, PCMK_XA_FAILED, failed);
+            pcmk__xe_set(xml, PCMK_XA_FAILURE_IGNORED, ignored);
+            pcmk__xe_set(xml, PCMK_XA_TARGET_ROLE, target_role);
+            pcmk__xe_set(xml, PCMK_XA_DESCRIPTION, desc);
         }
 
+        rc = pcmk_rc_ok;
         out->message(out, (const char *) child_rsc->priv->xml->name,
                      show_opts, child_rsc, only_node, all);
     }
@@ -630,7 +657,6 @@ pe__clone_default(pcmk__output_t *out, va_list args)
 
     GList *promoted_list = NULL;
     GList *started_list = NULL;
-    GList *gIter = NULL;
 
     const char *desc = NULL;
 
@@ -653,9 +679,9 @@ pe__clone_default(pcmk__output_t *out, va_list args)
                            && pcmk__str_in_list(rsc->id, only_rsc,
                                                 pcmk__str_star_matches));
 
-    for (gIter = rsc->priv->children; gIter != NULL; gIter = gIter->next) {
+    for (GList *iter = rsc->priv->children; iter != NULL; iter = iter->next) {
         gboolean print_full = FALSE;
-        pcmk_resource_t *child_rsc = (pcmk_resource_t *) gIter->data;
+        pcmk_resource_t *child_rsc = iter->data;
         bool partially_active = child_rsc->priv->fns->active(child_rsc, false);
 
         if (pcmk__rsc_filtered_by_node(child_rsc, only_node)) {
@@ -698,9 +724,9 @@ pe__clone_default(pcmk__output_t *out, va_list args)
                 pcmk__insert_dup(stopped, child_rsc->id, "Stopped");
             }
 
-        } else if (is_set_recursive(child_rsc, pcmk__rsc_removed, TRUE)
-                   || !is_set_recursive(child_rsc, pcmk__rsc_managed, FALSE)
-                   || is_set_recursive(child_rsc, pcmk__rsc_failed, TRUE)) {
+        } else if (pcmk__is_set_recursive(child_rsc, pcmk__rsc_removed)
+                   || !rsc_managed_recursive(child_rsc)
+                   || pcmk__is_set_recursive(child_rsc, pcmk__rsc_failed)) {
 
             // Print individual instance when active removed/unmanaged/failed
             print_full = TRUE;
@@ -745,7 +771,7 @@ pe__clone_default(pcmk__output_t *out, va_list args)
             clone_header(out, &rc, rsc, clone_data, desc);
 
             /* Print every resource that's a child of this clone. */
-            all = g_list_prepend(all, (gpointer) "*");
+            all = g_list_prepend(all, (void *) "*");
             out->message(out, (const char *) child_rsc->priv->xml->name,
                          show_opts, child_rsc, only_node, all);
             g_list_free(all);
@@ -762,8 +788,8 @@ pe__clone_default(pcmk__output_t *out, va_list args)
 
     /* Promoted */
     promoted_list = g_list_sort(promoted_list, pe__cmp_node_name);
-    for (gIter = promoted_list; gIter; gIter = gIter->next) {
-        pcmk_node_t *host = gIter->data;
+    for (GList *iter = promoted_list; iter != NULL; iter = iter->next) {
+        pcmk_node_t *host = iter->data;
 
         if (!pcmk__str_in_list(host->priv->name, only_node,
                                pcmk__str_star_matches|pcmk__str_casei)) {
@@ -785,8 +811,8 @@ pe__clone_default(pcmk__output_t *out, va_list args)
 
     /* Started/Unpromoted */
     started_list = g_list_sort(started_list, pe__cmp_node_name);
-    for (gIter = started_list; gIter; gIter = gIter->next) {
-        pcmk_node_t *host = gIter->data;
+    for (GList *iter = started_list; iter != NULL; iter = iter->next) {
+        pcmk_node_t *host = iter->data;
 
         if (!pcmk__str_in_list(host->priv->name, only_node,
                                pcmk__str_star_matches|pcmk__str_casei)) {
@@ -949,10 +975,8 @@ clone_resource_state(const pcmk_resource_t *rsc, bool current)
 {
     enum rsc_role_e clone_role = pcmk_role_unknown;
 
-    for (GList *gIter = rsc->priv->children;
-         gIter != NULL; gIter = gIter->next) {
-
-        pcmk_resource_t *child_rsc = (pcmk_resource_t *) gIter->data;
+    for (GList *iter = rsc->priv->children; iter != NULL; iter = iter->next) {
+        pcmk_resource_t *child_rsc = iter->data;
         enum rsc_role_e a_role = child_rsc->priv->fns->state(child_rsc,
                                                              current);
 

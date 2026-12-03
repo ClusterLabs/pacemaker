@@ -18,6 +18,8 @@
 #include <dirent.h>
 #include <fcntl.h>
 
+#include <glib.h>                   // gboolean, gchar, g_*, FALSE, G*, TRUE
+
 #include <crm/crm.h>
 #include <crm/common/mainloop.h>
 #include <crm/services.h>
@@ -257,8 +259,9 @@ copy_action_arguments(svc_action_t *op, uint32_t ra_caps, const char *name,
 svc_action_t *
 services__create_resource_action(const char *name, const char *standard,
                         const char *provider, const char *agent,
-                        const char *action, guint interval_ms, int timeout,
-                        GHashTable *params, enum svc_action_flags flags)
+                        const char *action, unsigned int interval_ms,
+                        int timeout, GHashTable *params,
+                        enum svc_action_flags flags)
 {
     svc_action_t *op = NULL;
     uint32_t ra_caps = pcmk_get_ra_caps(standard);
@@ -329,8 +332,9 @@ services__create_resource_action(const char *name, const char *standard,
 svc_action_t *
 resources_action_create(const char *name, const char *standard,
                         const char *provider, const char *agent,
-                        const char *action, guint interval_ms, int timeout,
-                        GHashTable *params, enum svc_action_flags flags)
+                        const char *action, unsigned int interval_ms,
+                        int timeout, GHashTable *params,
+                        enum svc_action_flags flags)
 {
     svc_action_t *op = services__create_resource_action(name, standard,
                             provider, agent, action, interval_ms, timeout,
@@ -370,7 +374,7 @@ services_action_create_generic(const char *exec, const char *args[])
 
     for (int cur_arg = 1; args[cur_arg - 1] != NULL; cur_arg++) {
 
-        if (cur_arg == PCMK__NELEM(op->opaque->args)) {
+        if (cur_arg == G_N_ELEMENTS(op->opaque->args)) {
             pcmk__info("Cannot prepare action for '%s': Too many arguments",
                        exec);
             services__set_result(op, PCMK_OCF_UNKNOWN_ERROR,
@@ -441,7 +445,7 @@ services_action_user(svc_action_t *op, const char *user)
 
     CRM_CHECK((op != NULL) && (user != NULL), return -EINVAL);
 
-    rc = pcmk__lookup_user(user, &(op->opaque->uid), &(op->opaque->gid));
+    rc = pcmk__lookup_user(user, &op->opaque->uid, &op->opaque->gid);
     return pcmk_rc2legacy(rc);
 }
 
@@ -524,15 +528,8 @@ services_action_cleanup(svc_action_t * op)
     }
 #endif
 
-    if (op->opaque->stderr_gsource) {
-        mainloop_del_fd(op->opaque->stderr_gsource);
-        op->opaque->stderr_gsource = NULL;
-    }
-
-    if (op->opaque->stdout_gsource) {
-        mainloop_del_fd(op->opaque->stdout_gsource);
-        op->opaque->stdout_gsource = NULL;
-    }
+    g_clear_pointer(&op->opaque->stderr_gsource, mainloop_del_fd);
+    g_clear_pointer(&op->opaque->stdout_gsource, mainloop_del_fd);
 }
 
 /*!
@@ -599,7 +596,7 @@ services_action_free(svc_action_t * op)
     free(op->id);
     free(op->opaque->exec);
 
-    for (i = 0; i < PCMK__NELEM(op->opaque->args); i++) {
+    for (i = 0; i < G_N_ELEMENTS(op->opaque->args); i++) {
         free(op->opaque->args[i]);
     }
 
@@ -651,9 +648,10 @@ cancel_recurring_action(svc_action_t * op)
  * \return TRUE if action was successfully cancelled, FALSE otherwise
  */
 gboolean
-services_action_cancel(const char *name, const char *action, guint interval_ms)
+services_action_cancel(const char *name, const char *action,
+                       unsigned int interval_ms)
 {
-    gboolean cancelled = FALSE;
+    bool cancelled = false;
     char *id = pcmk__op_key(name, action, interval_ms);
     svc_action_t *op = NULL;
 
@@ -678,12 +676,13 @@ services_action_cancel(const char *name, const char *action, guint interval_ms)
      */
     if (op->pid != 0) {
         pcmk__info("Terminating in-flight op %s[%d] early because it was "
-                   "cancelled",
-                   id, op->pid);
-        cancelled = mainloop_child_kill(op->pid);
-        if (cancelled == FALSE) {
+                   "cancelled", id, op->pid);
+
+        cancelled = pcmk__main_loop_child_kill(op->pid);
+        if (!cancelled) {
             pcmk__err("Termination of %s[%d] failed", id, op->pid);
         }
+
         goto done;
     }
 
@@ -711,16 +710,17 @@ services_action_cancel(const char *name, const char *action, guint interval_ms)
 
     blocked_ops = g_list_remove(blocked_ops, op);
     services_action_free(op);
-    cancelled = TRUE;
+    cancelled = true;
     // @TODO Initiate handle_blocked_ops() asynchronously
 
 done:
     free(id);
-    return cancelled;
+    return cancelled? TRUE : FALSE;
 }
 
 gboolean
-services_action_kick(const char *name, const char *action, guint interval_ms)
+services_action_kick(const char *name, const char *action,
+                     unsigned int interval_ms)
 {
     svc_action_t * op = NULL;
     char *id = pcmk__op_key(name, action, interval_ms);
@@ -1338,44 +1338,6 @@ const char *
 services__exit_reason(const svc_action_t *action)
 {
     return action->opaque->exit_reason;
-}
-
-/*!
- * \internal
- * \brief Steal stdout from an action
- *
- * \param[in,out] action  Action whose stdout is desired
- *
- * \return Action's stdout (which may be NULL)
- * \note Upon return, \p action will no longer track the output, so it is the
- *       caller's responsibility to free the return value.
- */
-char *
-services__grab_stdout(svc_action_t *action)
-{
-    char *output = action->stdout_data;
-
-    action->stdout_data = NULL;
-    return output;
-}
-
-/*!
- * \internal
- * \brief Steal stderr from an action
- *
- * \param[in,out] action  Action whose stderr is desired
- *
- * \return Action's stderr (which may be NULL)
- * \note Upon return, \p action will no longer track the output, so it is the
- *       caller's responsibility to free the return value.
- */
-char *
-services__grab_stderr(svc_action_t *action)
-{
-    char *output = action->stderr_data;
-
-    action->stderr_data = NULL;
-    return output;
 }
 
 // Deprecated functions kept only for backward API compatibility

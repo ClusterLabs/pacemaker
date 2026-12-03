@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2025 the Pacemaker project contributors
+ * Copyright 2004-2026 the Pacemaker project contributors
  *
  * The version control history for this file may have further details.
  *
@@ -295,10 +295,11 @@ shadow_xml(pcmk__output_t *out, va_list args)
     enum shadow_disp_flags flags G_GNUC_UNUSED =
         (enum shadow_disp_flags) va_arg(args, int);
 
-    pcmk__output_xml_create_parent(out, PCMK_XE_SHADOW,
-                                   PCMK_XA_INSTANCE, instance,
-                                   PCMK_XA_FILE, filename,
-                                   NULL);
+    xmlNode *xml = NULL;
+
+    xml = pcmk__output_xml_create_parent(out, PCMK_XE_SHADOW);
+    pcmk__xe_set(xml, PCMK_XA_INSTANCE, instance);
+    pcmk__xe_set(xml, PCMK_XA_FILE, filename);
 
     if (content != NULL) {
         GString *buf = g_string_sized_new(1024);
@@ -317,13 +318,6 @@ shadow_xml(pcmk__output_t *out, va_list args)
     pcmk__output_xml_pop_parent(out);
     return pcmk_rc_ok;
 }
-
-static const pcmk__supported_format_t formats[] = {
-    PCMK__SUPPORTED_FORMAT_NONE,
-    PCMK__SUPPORTED_FORMAT_TEXT,
-    PCMK__SUPPORTED_FORMAT_XML,
-    { NULL, NULL, NULL }
-};
 
 static const pcmk__message_entry_t fmt_functions[] = {
     { "instruction", "default", instruction_default },
@@ -1033,7 +1027,7 @@ switch_shadow_instance(pcmk__output_t *out, GError **error)
 }
 
 static gboolean
-command_cb(const gchar *option_name, const gchar *optarg, gpointer data,
+command_cb(const char *option_name, const char *optarg, void *data,
            GError **error)
 {
     if (pcmk__str_any_of(option_name, "-w", "--which", NULL)) {
@@ -1189,7 +1183,7 @@ main(int argc, char **argv)
 
     crm_log_preinit(NULL, argc, argv);
 
-    pcmk__register_formats(output_group, formats);
+    pcmk__register_formats(output_group, NULL);
 
     if (!g_option_context_parse_strv(context, &processed_args, &error)) {
         exit_code = CRM_EX_USAGE;

@@ -9,16 +9,34 @@
 
 #include <crm_internal.h>
 
-#include <glib.h>
-#include <stdbool.h>
+#include <stdbool.h>                    // bool, true, false
+#include <stddef.h>                     // NULL
+#include <stdint.h>                     // uint32_t, uint64_t
+#include <stdlib.h>                     // calloc, free
+#include <string.h>                     // strchr, strcmp, strdup
+#include <time.h>                       // time_t
 
-#include <crm/crm.h>
-#include <crm/common/xml.h>
-#include <crm/pengine/internal.h>
+#include <glib.h>                       // g_*, etc.
+#include <libxml/tree.h>                // xmlNode
+#include <qb/qblog.h>                   // LOG_TRACE, qb_log_*
 
-#include "pe_status_private.h"
+#include <crm/common/actions.h>         // parse_op_key, PCMK_ACTION_ON
+#include <crm/common/iso8601.h>         // crm_time_*
+#include <crm/common/logging.h>         // CRM_CHECK
+#include <crm/common/nvpair.h>          // pcmk_unpack_nvpair_blocks
+#include <crm/common/options.h>         // PCMK_META_*, PCMK_VALUE_*, etc.
+#include <crm/common/probes.h>          // pcmk_xe_mask_probe_failure
+#include <crm/common/roles.h>           // pcmk_role_*, PCMK_ROLE_*, etc.
+#include <crm/common/rules.h>           // pcmk_rule_input_t
+#include <crm/common/scheduler.h>       // pcmk_node_t, pcmk_scheduler_t, etc.
+#include <crm/common/scores.h>          // PCMK_SCORE_INFINITY, etc.
+#include <crm/common/xml.h>             // PCMK_XA_*, PCMK_XE_*, etc.
+#include <crm/pengine/internal.h>       // pe__*, etc.
+#include <crm/pengine/status.h>         // pe_find_*, rsc_printable_id
 
-gboolean ghash_free_str_str(gpointer key, gpointer value, gpointer user_data);
+#include "pe_status_private.h"          // pe__cmp_rsc_priority
+
+gboolean ghash_free_str_str(void *key, void *value, void *user_data);
 
 /*!
  * \internal
@@ -153,11 +171,11 @@ pe__node_list2table(const GList *list)
     GHashTable *result = NULL;
 
     result = pcmk__strkey_table(NULL, pcmk__free_node_copy);
-    for (const GList *gIter = list; gIter != NULL; gIter = gIter->next) {
+    for (const GList *iter = list; iter != NULL; iter = iter->next) {
         pcmk_node_t *new_node = NULL;
 
-        new_node = pe__copy_node((const pcmk_node_t *) gIter->data);
-        g_hash_table_insert(result, (gpointer) new_node->priv->id, new_node);
+        new_node = pe__copy_node((const pcmk_node_t *) iter->data);
+        g_hash_table_insert(result, (void *) new_node->priv->id, new_node);
     }
     return result;
 }
@@ -177,8 +195,8 @@ pe__node_list2table(const GList *list)
  * \retval  0 \c a and \c b are equal (or both are \c NULL)
  * \retval  1 \c a comes after \c b (or \c b is \c NULL and \c a is not)
  */
-gint
-pe__cmp_node_name(gconstpointer a, gconstpointer b)
+int
+pe__cmp_node_name(const void *a, const void *b)
 {
     const pcmk_node_t *node1 = (const pcmk_node_t *) a;
     const pcmk_node_t *node2 = (const pcmk_node_t *) b;
@@ -217,8 +235,8 @@ pe__output_node_weights(const pcmk_resource_t *rsc, const char *comment,
     GList *list = g_list_sort(g_hash_table_get_values(nodes),
                               pe__cmp_node_name);
 
-    for (const GList *gIter = list; gIter != NULL; gIter = gIter->next) {
-        const pcmk_node_t *node = (const pcmk_node_t *) gIter->data;
+    for (const GList *iter = list; iter != NULL; iter = iter->next) {
+        const pcmk_node_t *node = iter->data;
 
         out->message(out, "node-weight", rsc, comment, node->priv->name,
                      pcmk_readable_score(node->assign->score));
@@ -306,10 +324,8 @@ pe__show_node_scores_as(const char *file, const char *function, int line,
     }
 
     // If this resource has children, repeat recursively for each
-    for (GList *gIter = rsc->priv->children;
-         gIter != NULL; gIter = gIter->next) {
-
-        pcmk_resource_t *child = (pcmk_resource_t *) gIter->data;
+    for (GList *iter = rsc->priv->children; iter != NULL; iter = iter->next) {
+        pcmk_resource_t *child = iter->data;
 
         pe__show_node_scores_as(file, function, line, to_log, child, comment,
                                 child->priv->allowed_nodes, scheduler);
@@ -327,8 +343,8 @@ pe__show_node_scores_as(const char *file, const char *function, int line,
  * \retval  0 a's priority == b's priority (or both \c a and \c b are \c NULL)
  * \retval  1 a's priority < b's priority (or \c a is \c NULL and \c b is not)
  */
-gint
-pe__cmp_rsc_priority(gconstpointer a, gconstpointer b)
+int
+pe__cmp_rsc_priority(const void *a, const void *b)
 {
     const pcmk_resource_t *resource1 = (const pcmk_resource_t *)a;
     const pcmk_resource_t *resource2 = (const pcmk_resource_t *)b;
@@ -370,10 +386,10 @@ resource_node_score(pcmk_resource_t *rsc, const pcmk_node_t *node, int score,
         return;
 
     } else {
-        for (GList *gIter = rsc->priv->children;
-             gIter != NULL; gIter = gIter->next) {
+        for (GList *iter = rsc->priv->children; iter != NULL;
+             iter = iter->next) {
 
-            pcmk_resource_t *child_rsc = (pcmk_resource_t *) gIter->data;
+            pcmk_resource_t *child_rsc = iter->data;
 
             resource_node_score(child_rsc, node, score, tag);
         }
@@ -382,8 +398,8 @@ resource_node_score(pcmk_resource_t *rsc, const pcmk_node_t *node, int score,
     match = g_hash_table_lookup(rsc->priv->allowed_nodes, node->priv->id);
     if (match == NULL) {
         match = pe__copy_node(node);
-        g_hash_table_insert(rsc->priv->allowed_nodes,
-                            (gpointer) match->priv->id, match);
+        g_hash_table_insert(rsc->priv->allowed_nodes, (void *) match->priv->id,
+                            match);
     }
     match->assign->score = pcmk__add_scores(match->assign->score, score);
     pcmk__rsc_trace(rsc,
@@ -401,10 +417,8 @@ resource_location(pcmk_resource_t *rsc, const pcmk_node_t *node, int score,
         resource_node_score(rsc, node, score, tag);
 
     } else if (scheduler != NULL) {
-        GList *gIter = scheduler->nodes;
-
-        for (; gIter != NULL; gIter = gIter->next) {
-            pcmk_node_t *node_iter = (pcmk_node_t *) gIter->data;
+        for (GList *iter = scheduler->nodes; iter != NULL; iter = iter->next) {
+            pcmk_node_t *node_iter = iter->data;
 
             resource_node_score(rsc, node_iter, score, tag);
         }
@@ -480,7 +494,6 @@ get_target_role(const pcmk_resource_t *rsc, enum rsc_role_e *role)
 gboolean
 order_actions(pcmk_action_t *first, pcmk_action_t *then, uint32_t flags)
 {
-    GList *gIter = NULL;
     pcmk__related_action_t *wrapper = NULL;
     GList *list = NULL;
 
@@ -499,9 +512,8 @@ order_actions(pcmk_action_t *first, pcmk_action_t *then, uint32_t flags)
     pcmk__assert(first != then);
 
     /* Filter dups, otherwise update_action_states() has too much work to do */
-    gIter = first->actions_after;
-    for (; gIter != NULL; gIter = gIter->next) {
-        pcmk__related_action_t *after = gIter->data;
+    for (GList *iter = first->actions_after; iter != NULL; iter = iter->next) {
+        pcmk__related_action_t *after = iter->data;
 
         if ((after->action == then)
             && pcmk__any_flags_set(after->flags, flags)) {
@@ -526,7 +538,7 @@ order_actions(pcmk_action_t *first, pcmk_action_t *then, uint32_t flags)
 }
 
 void
-destroy_ticket(gpointer data)
+destroy_ticket(void *data)
 {
     pcmk__ticket_t *ticket = data;
 
@@ -587,11 +599,10 @@ pe__clear_resource_flags_recursive(pcmk_resource_t *rsc, uint64_t flags)
 {
     pcmk__clear_rsc_flags(rsc, flags);
 
-    for (GList *gIter = rsc->priv->children;
-         gIter != NULL; gIter = gIter->next) {
+    for (GList *iter = rsc->priv->children; iter != NULL; iter = iter->next) {
+        pcmk_resource_t *child_rsc = iter->data;
 
-        pe__clear_resource_flags_recursive((pcmk_resource_t *) gIter->data,
-                                           flags);
+        pe__clear_resource_flags_recursive(child_rsc, flags);
     }
 }
 
@@ -612,11 +623,10 @@ pe__set_resource_flags_recursive(pcmk_resource_t *rsc, uint64_t flags)
 {
     pcmk__set_rsc_flags(rsc, flags);
 
-    for (GList *gIter = rsc->priv->children;
-         gIter != NULL; gIter = gIter->next) {
+    for (GList *iter = rsc->priv->children; iter != NULL; iter = iter->next) {
+        pcmk_resource_t *child_rsc = iter->data;
 
-        pe__set_resource_flags_recursive((pcmk_resource_t *) gIter->data,
-                                         flags);
+        pe__set_resource_flags_recursive(child_rsc, flags);
     }
 }
 
@@ -709,16 +719,16 @@ pe__unpack_dataset_nvpairs(const xmlNode *xml_obj, const char *set_name,
         return;
     }
 
-    next_change = crm_time_new_undefined();
+    next_change = pcmk__assert_alloc(1, sizeof(crm_time_t));
     pcmk__unpack_nvpair_blocks(xml_obj, set_name, always_first, rule_input,
                                hash, next_change, scheduler->input->doc);
 
-    if (crm_time_is_defined(next_change)) {
-        time_t recheck = (time_t) crm_time_get_seconds_since_epoch(next_change);
+    if (pcmk__time_is_initialized(next_change)) {
+        time_t recheck = (time_t) pcmk__time_to_unix(next_change);
 
         pcmk__update_recheck_time(recheck, scheduler, "rule evaluation");
     }
-    crm_time_free(next_change);
+    free(next_change);
 }
 
 bool
@@ -787,8 +797,8 @@ pe__filter_rsc_list(GList *rscs, GList *filter)
 {
     GList *retval = NULL;
 
-    for (GList *gIter = rscs; gIter; gIter = gIter->next) {
-        pcmk_resource_t *rsc = (pcmk_resource_t *) gIter->data;
+    for (GList *iter = rscs; iter != NULL; iter = iter->next) {
+        pcmk_resource_t *rsc = iter->data;
 
         /* I think the second condition is safe here for all callers of this
          * function.  If not, it needs to move into pe__node_text.

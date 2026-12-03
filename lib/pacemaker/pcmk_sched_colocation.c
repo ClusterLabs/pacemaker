@@ -80,7 +80,7 @@ pcmk__colocation_node_attr(const pcmk_node_t *node, const char *attr,
  *         a positive number if \p colocation2 should be considered first,
  *         or 0 if order doesn't matter
  */
-static gint
+static int
 cmp_colocation_priority(const pcmk__colocation_t *colocation1,
                         const pcmk__colocation_t *colocation2, bool dependent)
 {
@@ -158,8 +158,8 @@ cmp_colocation_priority(const pcmk__colocation_t *colocation1,
  *         a positive number if \p b should be considered first,
  *         or 0 if order doesn't matter
  */
-static gint
-cmp_dependent_priority(gconstpointer a, gconstpointer b)
+static int
+cmp_dependent_priority(const void *a, const void *b)
 {
     return cmp_colocation_priority(a, b, true);
 }
@@ -184,8 +184,8 @@ cmp_dependent_priority(gconstpointer a, gconstpointer b)
  *         a positive number if \p b should be considered first,
  *         or 0 if order doesn't matter
  */
-static gint
-cmp_primary_priority(gconstpointer a, gconstpointer b)
+static int
+cmp_primary_priority(const void *a, const void *b)
 {
     return cmp_colocation_priority(a, b, false);
 }
@@ -213,7 +213,7 @@ pcmk__add_this_with(GList **list, const pcmk__colocation_t *colocation,
                     colocation->id, colocation->dependent->id,
                     colocation->primary->id, colocation->node_attribute,
                     pcmk_readable_score(colocation->score), rsc->id);
-    *list = g_list_insert_sorted(*list, (gpointer) colocation,
+    *list = g_list_insert_sorted(*list, (void *) colocation,
                                  cmp_primary_priority);
 }
 
@@ -273,7 +273,7 @@ pcmk__add_with_this(GList **list, const pcmk__colocation_t *colocation,
                     colocation->id, colocation->dependent->id,
                     colocation->primary->id, colocation->node_attribute,
                     pcmk_readable_score(colocation->score), rsc->id);
-    *list = g_list_insert_sorted(*list, (gpointer) colocation,
+    *list = g_list_insert_sorted(*list, (void *) colocation,
                                  cmp_dependent_priority);
 }
 
@@ -421,9 +421,9 @@ pcmk__new_colocation(const char *id, const char *node_attr, int score,
     new_con->node_attribute = pcmk__s(node_attr, CRM_ATTR_UNAME);
     new_con->flags = flags;
 
-    pcmk__add_this_with(&(dependent->priv->this_with_colocations), new_con,
+    pcmk__add_this_with(&dependent->priv->this_with_colocations, new_con,
                         dependent);
-    pcmk__add_with_this(&(primary->priv->with_this_colocations), new_con,
+    pcmk__add_with_this(&primary->priv->with_this_colocations, new_con,
                         primary);
 
     dependent->priv->scheduler->priv->colocation_constraints =
@@ -1611,7 +1611,7 @@ allowed_on_one(const pcmk_resource_t *rsc)
     int allowed_nodes = 0;
 
     g_hash_table_iter_init(&iter, rsc->priv->allowed_nodes);
-    while (g_hash_table_iter_next(&iter, NULL, (gpointer *) &allowed_node)) {
+    while (g_hash_table_iter_next(&iter, NULL, (void **) &allowed_node)) {
         if ((allowed_node->assign->score >= 0) && (++allowed_nodes > 1)) {
             pcmk__rsc_trace(rsc, "%s is allowed on multiple nodes", rsc->id);
             return false;
@@ -1911,7 +1911,7 @@ pcmk__add_colocated_node_scores(pcmk_resource_t *source_rsc,
  * \param[in,out] user_data  Resource being assigned
  */
 void
-pcmk__add_dependent_scores(gpointer data, gpointer user_data)
+pcmk__add_dependent_scores(void *data, void *user_data)
 {
     pcmk__colocation_t *colocation = data;
     pcmk_resource_t *primary = user_data;
@@ -1930,10 +1930,10 @@ pcmk__add_dependent_scores(gpointer data, gpointer user_data)
                     "%s: Incorporating attenuated %s assignment scores due "
                     "to colocation %s",
                     primary->id, dependent->id, colocation->id);
-    dependent->priv->cmds->add_colocated_node_scores(dependent, primary,
-                                                     dependent->id,
-                                                     &(primary->priv->allowed_nodes),
-                                                     colocation, factor, flags);
+    dependent->priv->cmds->add_colocated_node_scores(
+        dependent, primary, dependent->id, &primary->priv->allowed_nodes,
+        colocation, factor, flags
+    );
 }
 
 /*!
@@ -1966,7 +1966,7 @@ pcmk__colocation_intersect_nodes(pcmk_resource_t *dependent,
                  && (colocation != NULL));
 
     g_hash_table_iter_init(&iter, dependent->priv->allowed_nodes);
-    while (g_hash_table_iter_next(&iter, NULL, (gpointer *) &dependent_node)) {
+    while (g_hash_table_iter_next(&iter, NULL, (void **) &dependent_node)) {
         const pcmk_node_t *primary_node = NULL;
 
         primary_node = pe_find_node_id(primary_nodes,

@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2025 the Pacemaker project contributors
+ * Copyright 2004-2026 the Pacemaker project contributors
  *
  * The version control history for this file may have further details.
  *
@@ -173,7 +173,8 @@ pcmk__xpath_foreach_result(xmlDoc *doc, const char *path,
     xmlXPathObject *xpath_obj = NULL;
     int num_results = 0;
 
-    CRM_CHECK((doc != NULL) && !pcmk__str_empty(path) && (fn != NULL), return);
+    pcmk__assert(fn != NULL);
+    CRM_CHECK((doc != NULL) && !pcmk__str_empty(path), return);
 
     xpath_obj = pcmk__xpath_search(doc, path);
     num_results = pcmk__xpath_num_results(xpath_obj);
@@ -272,10 +273,11 @@ done:
  *
  * \param[in] xml  The XML element for which to build an XPath string
  *
- * \return A \p GString that matches \p xml, or \p NULL if \p xml is \p NULL.
+ * \return \c GString that matches \p xml, or \c NULL if \p xml is \c NULL
+ *         (guaranteed not to be \c NULL if \p xml is not \c NULL)
  *
  * \note The caller is responsible for freeing the string using
- *       \p g_string_free().
+ *       \c g_string_free().
  */
 GString *
 pcmk__element_xpath(const xmlNode *xml)
@@ -298,7 +300,7 @@ pcmk__element_xpath(const xmlNode *xml)
     if (parent == NULL) {
         g_string_append_c(xpath, '/');
     } else if (parent->parent == NULL) {
-        g_string_append(xpath, (const gchar *) xml->name);
+        g_string_append(xpath, (const char *) xml->name);
     } else {
         pcmk__g_strcat(xpath, "/", (const char *) xml->name, NULL);
     }

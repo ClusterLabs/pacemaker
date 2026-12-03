@@ -1,5 +1,5 @@
 /*
- * Copyright 2019-2025 the Pacemaker project contributors
+ * Copyright 2019-2026 the Pacemaker project contributors
  *
  * The version control history for this file may have further details.
  *
@@ -8,17 +8,25 @@
  */
 
 #include <crm_internal.h>
-#include <stdarg.h>
-#include <stdbool.h>
-#include <stdint.h>
 
-#include <crm/stonith-ng.h>
-#include <crm/common/iso8601.h>
-#include <crm/common/util.h>
-#include <crm/common/xml.h>
-#include <crm/common/output.h>
-#include <crm/fencing/internal.h>
-#include <crm/pengine/internal.h>
+#include <stdarg.h>                     // va_arg, va_list
+#include <stdbool.h>                    // bool, true, false
+#include <stddef.h>                     // NULL
+#include <stdint.h>                     // uint32_t
+#include <stdlib.h>                     // free
+#include <time.h>                       // ctime, time_t, timespec
+
+#include <glib.h>                       // g_*, etc.
+#include <libxml/tree.h>                // xmlNode
+
+#include <crm/common/actions.h>         // PCMK_ACTION_{OFF,ON}
+#include <crm/common/iso8601.h>         // crm_time_*
+#include <crm/common/options.h>         // PCMK_VALUE_*
+#include <crm/common/output.h>          // pcmk_section_*, pcmk_show_*
+#include <crm/common/results.h>         // crm_exit_t, pcmk_ok, pcmk_rc_*
+#include <crm/common/xml.h>             // PCMK_XA_*, PCMK_XE_*
+#include <crm/fencing/internal.h>       // stonith__*
+#include <crm/stonith-ng.h>             // st_*, stonith_history_t
 
 /*!
  * \internal
@@ -41,10 +49,10 @@ timespec_string(time_t sec, long nsec, bool show_usec) {
     };
 
     return pcmk__timespec2str(&ts,
-                              crm_time_log_date
-                              |crm_time_log_timeofday
-                              |crm_time_log_with_timezone
-                              |(show_usec? crm_time_usecs : 0));
+                              pcmk__time_fmt_date
+                              |pcmk__time_fmt_time
+                              |pcmk__time_fmt_timezone
+                              |(show_usec? pcmk__time_fmt_usecs : 0));
 }
 
 /*!
@@ -311,13 +319,9 @@ full_history_xml(pcmk__output_t *out, va_list args)
 
         PCMK__OUTPUT_LIST_FOOTER(out, rc);
     } else {
-        char *rc_s = pcmk__itoa(history_rc);
+        xmlNode *xml = pcmk__output_create_xml_node(out, PCMK_XE_FENCE_HISTORY);
 
-        pcmk__output_create_xml_node(out, PCMK_XE_FENCE_HISTORY,
-                                     PCMK_XA_STATUS, rc_s,
-                                     NULL);
-        free(rc_s);
-
+        pcmk__xe_set_int(xml, PCMK_XA_STATUS, history_rc);
         rc = pcmk_rc_ok;
     }
 
@@ -364,11 +368,10 @@ last_fenced_xml(pcmk__output_t *out, va_list args) {
 
     if (when) {
         char *buf = timespec_string(when, 0, false);
+        xmlNode *xml = pcmk__output_create_xml_node(out, PCMK_XE_LAST_FENCED);
 
-        pcmk__output_create_xml_node(out, PCMK_XE_LAST_FENCED,
-                                     PCMK_XA_TARGET, target,
-                                     PCMK_XA_WHEN, buf,
-                                     NULL);
+        pcmk__xe_set(xml, PCMK_XA_TARGET, target);
+        pcmk__xe_set(xml, PCMK_XA_WHEN, buf);
 
         free(buf);
         return pcmk_rc_ok;
@@ -478,47 +481,39 @@ stonith_event_xml(pcmk__output_t *out, va_list args)
     const char *succeeded G_GNUC_UNUSED = va_arg(args, const char *);
     uint32_t show_opts G_GNUC_UNUSED = va_arg(args, uint32_t);
 
-    xmlNodePtr node = NULL;
+    xmlNode *xml = NULL;
 
-    node = pcmk__output_create_xml_node(out, PCMK_XE_FENCE_EVENT,
-                                        PCMK_XA_ACTION, event->action,
-                                        PCMK_XA_TARGET, event->target,
-                                        PCMK_XA_CLIENT, event->client,
-                                        PCMK_XA_ORIGIN, event->origin,
-                                        NULL);
+    xml = pcmk__output_create_xml_node(out, PCMK_XE_FENCE_EVENT);
+    pcmk__xe_set(xml, PCMK_XA_ACTION, event->action);
+    pcmk__xe_set(xml, PCMK_XA_TARGET, event->target);
+    pcmk__xe_set(xml, PCMK_XA_CLIENT, event->client);
+    pcmk__xe_set(xml, PCMK_XA_ORIGIN, event->origin);
 
     switch (event->state) {
         case st_failed:
-            pcmk__xe_set_props(node,
-                               PCMK_XA_STATUS, PCMK_VALUE_FAILED,
-                               PCMK_XA_EXIT_REASON, event->exit_reason,
-                               NULL);
+            pcmk__xe_set(xml, PCMK_XA_STATUS, PCMK_VALUE_FAILED);
+            pcmk__xe_set(xml, PCMK_XA_EXIT_REASON, event->exit_reason);
             break;
 
         case st_done:
-            pcmk__xe_set(node, PCMK_XA_STATUS, PCMK_VALUE_SUCCESS);
+            pcmk__xe_set(xml, PCMK_XA_STATUS, PCMK_VALUE_SUCCESS);
             break;
 
-        default: {
-            char *state = pcmk__itoa(event->state);
-            pcmk__xe_set_props(node,
-                               PCMK_XA_STATUS, PCMK_VALUE_PENDING,
-                               PCMK_XA_EXTENDED_STATUS, state,
-                               NULL);
-            free(state);
+        default:
+            pcmk__xe_set(xml, PCMK_XA_STATUS, PCMK_VALUE_PENDING);
+            pcmk__xe_set_int(xml, PCMK_XA_EXTENDED_STATUS, event->state);
             break;
-        }
     }
 
     if (event->delegate != NULL) {
-        pcmk__xe_set(node, PCMK_XA_DELEGATE, event->delegate);
+        pcmk__xe_set(xml, PCMK_XA_DELEGATE, event->delegate);
     }
 
     if ((event->state == st_failed) || (event->state == st_done)) {
         char *time_s = timespec_string(event->completed, event->completed_nsec,
                                        true);
 
-        pcmk__xe_set(node, PCMK_XA_COMPLETED, time_s);
+        pcmk__xe_set(xml, PCMK_XA_COMPLETED, time_s);
         free(time_s);
     }
 
@@ -585,17 +580,13 @@ validate_agent_xml(pcmk__output_t *out, va_list args) {
     const char *error_output = va_arg(args, const char *);
     int rc = va_arg(args, int);
 
-    const char *valid = pcmk__btoa(rc == pcmk_ok);
-    xmlNodePtr node = pcmk__output_create_xml_node(out, PCMK_XE_VALIDATE,
-                                                   PCMK_XA_AGENT, agent,
-                                                   PCMK_XA_VALID, valid,
-                                                   NULL);
+    xmlNode *xml = pcmk__output_create_xml_node(out, PCMK_XE_VALIDATE);
 
-    if (device != NULL) {
-        pcmk__xe_set(node, PCMK_XA_DEVICE, device);
-    }
+    pcmk__xe_set(xml, PCMK_XA_AGENT, agent);
+    pcmk__xe_set_bool(xml, PCMK_XA_VALID, (rc == pcmk_ok));
+    pcmk__xe_set(xml, PCMK_XA_DEVICE, device);
 
-    pcmk__output_xml_push_parent(out, node);
+    pcmk__output_xml_push_parent(out, xml);
     out->subprocess_output(out, rc, output, error_output);
     pcmk__output_xml_pop_parent(out);
 

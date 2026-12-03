@@ -17,14 +17,6 @@ from pacemaker._cts.tests.starttest import StartTest
 from pacemaker._cts.tests.stoptest import StopTest
 from pacemaker._cts.timer import Timer
 
-# Disable various pylint warnings that occur in so many places throughout this
-# file it's easiest to just take care of them globally.  This does introduce the
-# possibility that we'll miss some other cause of the same warning, but we'll
-# just have to be careful.
-
-# pylint doesn't understand that self._rsh is callable.
-# pylint: disable=not-callable
-
 
 class RemoteDriver(CTSTest):
     """
@@ -36,23 +28,24 @@ class RemoteDriver(CTSTest):
     behavior.
     """
 
-    def __init__(self, cm):
+    def __init__(self, cm, env):
         """
         Create a new RemoteDriver instance.
 
         Arguments:
-        cm -- A ClusterManager instance
+        cm  -- A ClusterManager instance
+        env -- An Environment instance
         """
-        CTSTest.__init__(self, cm)
+        CTSTest.__init__(self, cm, env)
         self.name = "RemoteDriver"
 
         self._corosync_enabled = False
         self._pacemaker_enabled = False
         self._remote_node = None
         self._remote_rsc = "remote-rsc"
-        self._start = StartTest(cm)
-        self._startall = SimulStartLite(cm)
-        self._stop = StopTest(cm)
+        self._start = StartTest(cm, env)
+        self._startall = SimulStartLite(cm, env)
+        self._stop = StopTest(cm, env)
 
         self.reset()
 
@@ -100,7 +93,7 @@ class RemoteDriver(CTSTest):
         delete command.
         """
         othernode = self._get_other_node(node)
-        (rc, _) = self._rsh(othernode, f"crm_resource -D -r {rsc} -t primitive")
+        (rc, _) = self._rsh.call(othernode, f"crm_resource -D -r {rsc} -t primitive")
         if rc != 0:
             self.fail(f"Removal of resource '{rsc}' failed")
 
@@ -112,7 +105,7 @@ class RemoteDriver(CTSTest):
         add command.
         """
         othernode = self._get_other_node(node)
-        (rc, _) = self._rsh(othernode, f"cibadmin -C -o resources -X '{rsc_xml}'")
+        (rc, _) = self._rsh.call(othernode, f"cibadmin -C -o resources -X '{rsc_xml}'")
         if rc != 0:
             self.fail("resource creation failed")
 
@@ -188,7 +181,7 @@ class RemoteDriver(CTSTest):
     def _stop_pcmk_remote(self, node):
         """Stop the Pacemaker Remote service on the given node."""
         for _ in range(10):
-            (rc, _) = self._rsh(node, "service pacemaker_remote stop")
+            (rc, _) = self._rsh.call(node, "service pacemaker_remote stop")
             if rc != 0:
                 time.sleep(6)
             else:
@@ -197,7 +190,7 @@ class RemoteDriver(CTSTest):
     def _start_pcmk_remote(self, node):
         """Start the Pacemaker Remote service on the given node."""
         for _ in range(10):
-            (rc, _) = self._rsh(node, "service pacemaker_remote start")
+            (rc, _) = self._rsh.call(node, "service pacemaker_remote start")
             if rc != 0:
                 time.sleep(6)
             else:
@@ -229,8 +222,8 @@ class RemoteDriver(CTSTest):
         self._disable_services(node)
 
         # make sure the resource doesn't already exist for some reason
-        self._rsh(node, f"crm_resource -D -r {self._remote_rsc} -t primitive")
-        self._rsh(node, f"crm_resource -D -r {self._remote_node} -t primitive")
+        self._rsh.call(node, f"crm_resource -D -r {self._remote_rsc} -t primitive")
+        self._rsh.call(node, f"crm_resource -D -r {self._remote_node} -t primitive")
 
         if not self._stop(node):
             self.fail(f"Failed to shutdown cluster node {node}")
@@ -274,7 +267,7 @@ class RemoteDriver(CTSTest):
         watch = self.create_watch(pats, 120)
         watch.set_watch()
 
-        (rc, _) = self._rsh(node, f"crm_resource -M -r {self._remote_node}", verbose=1)
+        (rc, _) = self._rsh.call(node, f"crm_resource -M -r {self._remote_node}", verbose=1)
         if rc != 0:
             self.fail("failed to move remote node connection resource")
             return
@@ -303,9 +296,9 @@ class RemoteDriver(CTSTest):
         watch = self.create_watch(watchpats, 120)
         watch.set_watch()
 
-        self.debug("causing dummy rsc to fail.")
+        logging.debug("causing dummy rsc to fail.")
 
-        self._rsh(node, "rm -f /var/run/resource-agents/Dummy*")
+        self._rsh.call(node, "rm -f /var/run/resource-agents/Dummy*")
 
         with Timer(self.name, "remoteRscFail"):
             watch.look_for_all()
@@ -332,10 +325,10 @@ class RemoteDriver(CTSTest):
         watch.set_watch()
 
         # freeze the pcmk remote daemon. this will result in fencing
-        self.debug("Force stopped active remote node")
+        logging.debug("Force stopped active remote node")
         self._freeze_pcmk_remote(node)
 
-        self.debug("Waiting for remote node to be fenced.")
+        logging.debug("Waiting for remote node to be fenced.")
 
         with Timer(self.name, "remoteMetalFence"):
             watch.look_for_all()
@@ -344,7 +337,7 @@ class RemoteDriver(CTSTest):
             self.fail(f"Unmatched patterns: {watch.unmatched}")
             return
 
-        self.debug("Waiting for the remote node to come back up")
+        logging.debug("Waiting for the remote node to come back up")
         self._cm.ns.wait_for_node(node, 120)
 
         pats = []
@@ -363,7 +356,7 @@ class RemoteDriver(CTSTest):
             self.fail(f"Failed to start pacemaker_remote on node {node}")
             return
 
-        self.debug("Waiting for remote node to rejoin cluster after being fenced.")
+        logging.debug("Waiting for remote node to rejoin cluster after being fenced.")
 
         with Timer(self.name, "remoteMetalRestart"):
             watch.look_for_all()
@@ -390,7 +383,7 @@ class RemoteDriver(CTSTest):
         self._add_primitive_rsc(node)
 
         # force that rsc to prefer the remote node.
-        (rc, _) = self._cm.rsh(node, f"crm_resource -M -r {self._remote_rsc} -N {self._remote_node} -f", verbose=1)
+        (rc, _) = self._cm.rsh.call(node, f"crm_resource -M -r {self._remote_rsc} -N {self._remote_node} -f", verbose=1)
         if rc != 0:
             self.fail("Failed to place remote resource on remote node.")
             return
@@ -408,17 +401,17 @@ class RemoteDriver(CTSTest):
 
         # This verifies permanent attributes can be set on a remote-node. It also
         # verifies the remote-node can edit its own cib node section remotely.
-        (rc, line) = self._cm.rsh(node, f"crm_attribute -l forever -n testattr -v testval -N {self._remote_node}", verbose=1)
+        (rc, line) = self._cm.rsh.call(node, f"crm_attribute -l forever -n testattr -v testval -N {self._remote_node}", verbose=1)
         if rc != 0:
             self.fail(f"Failed to set remote-node attribute. rc:{rc} output:{line}")
             return
 
-        (rc, _) = self._cm.rsh(node, f"crm_attribute -l forever -n testattr -q -N {self._remote_node}", verbose=1)
+        (rc, _) = self._cm.rsh.call(node, f"crm_attribute -l forever -n testattr -q -N {self._remote_node}", verbose=1)
         if rc != 0:
             self.fail("Failed to get remote-node attribute")
             return
 
-        (rc, _) = self._cm.rsh(node, f"crm_attribute -l forever -n testattr -D -N {self._remote_node}", verbose=1)
+        (rc, _) = self._cm.rsh.call(node, f"crm_attribute -l forever -n testattr -D -N {self._remote_node}", verbose=1)
         if rc != 0:
             self.fail("Failed to delete remote-node attribute")
 
@@ -450,14 +443,14 @@ class RemoteDriver(CTSTest):
 
             if self._remote_rsc_added:
                 # Remove dummy resource added for remote node tests
-                self.debug("Cleaning up dummy rsc put on remote node")
-                self._rsh(self._get_other_node(node), f"crm_resource -U -r {self._remote_rsc}")
+                logging.debug("Cleaning up dummy rsc put on remote node")
+                self._rsh.call(self._get_other_node(node), f"crm_resource -U -r {self._remote_rsc}")
                 self._del_rsc(node, self._remote_rsc)
 
             if self._remote_node_added:
                 # Remove remote node's connection resource
-                self.debug("Cleaning up remote node connection resource")
-                self._rsh(self._get_other_node(node), f"crm_resource -U -r {self._remote_node}")
+                logging.debug("Cleaning up remote node connection resource")
+                self._rsh.call(self._get_other_node(node), f"crm_resource -U -r {self._remote_node}")
                 self._del_rsc(node, self._remote_node)
 
             watch.look_for_all()
@@ -467,13 +460,13 @@ class RemoteDriver(CTSTest):
 
         self._stop_pcmk_remote(node)
 
-        self.debug("Waiting for the cluster to recover")
+        logging.debug("Waiting for the cluster to recover")
         self._cm.cluster_stable()
 
         if self._remote_node_added:
             # Remove remote node itself
-            self.debug("Cleaning up node entry for remote node")
-            self._rsh(self._get_other_node(node), f"crm_node --force --remove {self._remote_node}")
+            logging.debug("Cleaning up node entry for remote node")
+            self._rsh.call(self._get_other_node(node), f"crm_node --force --remove {self._remote_node}")
 
     def _setup_env(self, node):
         """
@@ -497,10 +490,10 @@ class RemoteDriver(CTSTest):
 
         # sync key throughout the cluster
         for n in self._env["nodes"]:
-            self._rsh(n, "mkdir -p --mode=0750 /etc/pacemaker")
+            self._rsh.call(n, "mkdir -p --mode=0750 /etc/pacemaker")
             self._rsh.copy(keyfile, f"root@{n}:/etc/pacemaker/authkey")
-            self._rsh(n, "chgrp haclient /etc/pacemaker /etc/pacemaker/authkey")
-            self._rsh(n, "chmod 0640 /etc/pacemaker/authkey")
+            self._rsh.call(n, "chgrp haclient /etc/pacemaker /etc/pacemaker/authkey")
+            self._rsh.call(n, "chmod 0640 /etc/pacemaker/authkey")
 
         os.unlink(keyfile)
 
@@ -510,7 +503,7 @@ class RemoteDriver(CTSTest):
             return False
 
         for node in self._env["nodes"]:
-            (rc, _) = self._rsh(node, "which pacemaker-remoted >/dev/null 2>&1")
+            (rc, _) = self._rsh.call(node, "which pacemaker-remoted >/dev/null 2>&1")
             if rc != 0:
                 return False
 
@@ -538,7 +531,7 @@ class RemoteDriver(CTSTest):
     def errors_to_ignore(self):
         """Return list of errors which should be ignored."""
         return [
-            r"""is running on remote.*which isn't allowed""",
-            r"""Connection terminated""",
-            r"""Could not send remote"""
+            r"is running on remote.*which isn't allowed",
+            r"Connection terminated",
+            r"Could not send remote"
         ]

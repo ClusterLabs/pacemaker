@@ -18,7 +18,7 @@
 #include <sys/socket.h>                 // setsockopt, AF_INET6, bind
 #include <unistd.h>                     // close
 
-#include <glib.h>                       // gpointer, TRUE, FALSE
+#include <glib.h>                       // TRUE, FALSE
 #include <gnutls/gnutls.h>              // gnutls_bye, gnutls_datum_t
 #include <libxml/tree.h>                // xmlNode
 #include <qb/qblog.h>                   // QB_XS
@@ -85,7 +85,7 @@ remoted__read_handshake_data(pcmk__client_t *client)
 }
 
 static int
-lrmd_remote_client_msg(gpointer data)
+lrmd_remote_client_msg(void *data)
 {
     int rc = pcmk_rc_ok;
     xmlNode *msg = NULL;
@@ -157,7 +157,7 @@ done:
 }
 
 static void
-lrmd_remote_client_destroy(gpointer user_data)
+lrmd_remote_client_destroy(void *user_data)
 {
     pcmk__client_t *client = user_data;
 
@@ -188,26 +188,25 @@ lrmd_remote_client_destroy(gpointer user_data)
 }
 
 static gboolean
-lrmd_auth_timeout_cb(gpointer data)
+lrmd_auth_timeout_cb(void *data)
 {
     pcmk__client_t *client = data;
 
     client->remote->auth_timeout = 0;
 
     if (pcmk__is_set(client->flags, pcmk__client_tls_handshake_complete)) {
-        return FALSE;
+        return G_SOURCE_REMOVE;
     }
 
-    mainloop_del_fd(client->remote->source);
-    client->remote->source = NULL;
+    g_clear_pointer(&client->remote->source, mainloop_del_fd);
     pcmk__err("Remote client authentication timed out");
 
-    return FALSE;
+    return G_SOURCE_REMOVE;
 }
 
 // Dispatch callback for remote server socket
 static int
-lrmd_remote_listen(gpointer data)
+lrmd_remote_listen(void *data)
 {
     int csock = -1;
     gnutls_session_t session = NULL;
@@ -231,7 +230,7 @@ lrmd_remote_listen(gpointer data)
         return TRUE;
     }
 
-    new_client = pcmk__new_unauth_client(NULL);
+    new_client = pcmk__new_unauth_client();
     new_client->remote = pcmk__assert_alloc(1, sizeof(pcmk__remote_t));
     pcmk__set_client_flags(new_client, pcmk__client_tls);
     new_client->remote->tls_session = session;
@@ -250,7 +249,7 @@ lrmd_remote_listen(gpointer data)
 }
 
 static void
-tls_server_dropped(gpointer user_data)
+tls_server_dropped(void *user_data)
 {
     pcmk__notice("TLS server session ended");
 }

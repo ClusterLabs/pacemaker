@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2025 the Pacemaker project contributors
+ * Copyright 2004-2026 the Pacemaker project contributors
  *
  * The version control history for this file may have further details.
  *
@@ -15,14 +15,15 @@
 #include <controld_alerts.h>
 #include <controld_callbacks.h>
 #include <controld_cib.h>
+#include <controld_execd.h>
 #include <controld_fencing.h>
 #include <controld_fsa.h>
 #include <controld_globals.h>
 #include <controld_timers.h>
-#include <controld_lrm.h>
 #include <controld_membership.h>
 #include <controld_messages.h>
 #include <controld_metadata.h>
+#include <controld_remote_proxy.h>
 #include <controld_remote_ra.h>
 #include <controld_throttle.h>
 #include <controld_transition.h>

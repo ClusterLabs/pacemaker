@@ -146,7 +146,7 @@ read_config(GHashTable *options, xmlNode *current_cib)
     pcmk__unpack_nvpair_blocks(config, PCMK_XE_CLUSTER_PROPERTY_SET,
                                PCMK_VALUE_CIB_BOOTSTRAP_OPTIONS, &rule_input,
                                options, NULL, config->doc);
-    crm_time_free(now);
+    free(now);
 }
 
 static bool
@@ -156,7 +156,7 @@ cib_acl_enabled(xmlNode *xml, const char *user)
     GHashTable *options = NULL;
     bool rc = false;
 
-    if ((xml == NULL) || !pcmk_acl_required(user)) {
+    if ((xml == NULL) || !pcmk__acl_required(user)) {
         return false;
     }
 
@@ -169,27 +169,72 @@ cib_acl_enabled(xmlNode *xml, const char *user)
     return rc;
 }
 
+/*!
+ * \internal
+ * \brief Get call data from a CIB request
+ *
+ * \param[in] request  CIB request XML
+ *
+ * \return Call data added by \c cib__set_calldata(), or \c NULL if none is
+ *         found
+ */
+xmlNode *
+cib__get_calldata(const xmlNode *request)
+{
+    xmlNode *wrapper = pcmk__xe_first_child(request, PCMK__XE_CIB_CALLDATA,
+                                            NULL, NULL);
+
+    return pcmk__xe_first_child(wrapper, NULL, NULL, NULL);
+}
+
+/*!
+ * \internal
+ * \brief Add call data to a CIB request
+ *
+ * Add a copy of \p data to a new \c PCMK__XE_CIB_CALLDATA child of \p request.
+ *
+ * \param[in,out] request  CIB request XML
+ * \param[in]     data     Call data to add a copy of (if \c NULL, do nothing)
+ */
+void
+cib__set_calldata(xmlNode *request, xmlNode *data)
+{
+    xmlNode *wrapper = NULL;
+
+    if (data == NULL) {
+        return;
+    }
+
+    wrapper = pcmk__xe_create(request, PCMK__XE_CIB_CALLDATA);
+    pcmk__xml_copy(wrapper, data);
+}
+
 int
-cib__perform_query(const char *op, uint32_t call_options, cib__op_fn_t fn,
-                   const char *section, xmlNode *req, xmlNode *input,
-                   xmlNode **current_cib, xmlNode **output)
+cib__perform_op_ro(cib__op_fn_t fn, xmlNode *req, xmlNode **current_cib,
+                   xmlNode **output)
 {
     int rc = pcmk_rc_ok;
+    const char *op = NULL;
+    const char *section = NULL;
     const char *user = NULL;
 
     xmlNode *cib = NULL;
     xmlNode *cib_filtered = NULL;
+    const xmlNode *saved_cib = NULL;
+    const xmlDoc *saved_doc = NULL;
 
-    pcmk__assert((op != NULL) && (fn != NULL) && (req != NULL)
+    pcmk__assert((fn != NULL) && (req != NULL)
                  && (current_cib != NULL) && (*current_cib != NULL)
                  && (output != NULL) && (*output == NULL));
 
+    op = pcmk__xe_get(req, PCMK__XA_CIB_OP);
+    section = pcmk__xe_get(req, PCMK__XA_CIB_SECTION);
     user = pcmk__xe_get(req, PCMK__XA_CIB_USER);
+
     cib = *current_cib;
 
-    if (cib_acl_enabled(*current_cib, user)
-        && xml_acl_filtered_copy(user, *current_cib, *current_cib,
-                                 &cib_filtered)) {
+    if (cib_acl_enabled(cib, user)) {
+        cib_filtered = pcmk__acl_filtered_copy(user, cib->doc, cib);
 
         if (cib_filtered == NULL) {
             pcmk__debug("Pre-filtered the entire cib");
@@ -203,28 +248,39 @@ cib__perform_query(const char *op, uint32_t call_options, cib__op_fn_t fn,
                 pcmk__s(section, "(null)"), pcmk__s(user, "(null)"));
     pcmk__log_xml_trace(req, "request");
 
-    rc = fn(op, call_options, section, req, input, &cib, output);
+    saved_cib = cib;
+    saved_doc = cib->doc;
 
-    if (*output == NULL) {
-        // Do nothing
+    rc = fn(req, &cib, output);
 
-    } else if (cib_filtered == *output) {
-        // Let them have this copy
-        cib_filtered = NULL;
+    /* Sanity check: op should be read-only (but this does not check children,
+     * attributes, or private data)
+     */
+    pcmk__assert((cib == saved_cib) && (cib->doc == saved_doc)
+                 && (cib == xmlDocGetRootElement(cib->doc)));
 
-    } else if (*output == *current_cib) {
-        // They already know not to free it
-
-    } else if ((cib_filtered != NULL)
-               && ((*output)->doc == cib_filtered->doc)) {
-        // We're about to free the document of which *output is a part
-        *output = pcmk__xml_copy(NULL, *output);
-
-    } else if ((*output)->doc == (*current_cib)->doc) {
-        // Give them a copy they can free
-        *output = pcmk__xml_copy(NULL, *output);
+    if (cib_filtered == *output) {
+        // Let the caller have this copy
+        return rc;
     }
 
+    if (*output == NULL) {
+        goto done;
+    }
+
+    if ((*output)->doc == (*current_cib)->doc) {
+        // Trust the caller to check this and not free *output
+        goto done;
+    }
+
+    if ((cib_filtered == NULL) || ((*output)->doc != cib_filtered->doc)) {
+        goto done;
+    }
+
+    // We're about to free the document of which *output is a part
+    *output = pcmk__xml_copy(NULL, *output);
+
+done:
     pcmk__xml_free(cib_filtered);
     return rc;
 }
@@ -313,7 +369,6 @@ check_new_feature_set(const xmlNode *new_cib)
  * \param[in] old_cib  \c PCMK_XE_CIB element before performing operation
  * \param[in] new_cib  \c PCMK_XE_CIB element from result of operation
  * \param[in] request  CIB request
- * \param[in] input    Input data for CIB request
  *
  * \return Standard Pacemaker return code
  *
@@ -322,8 +377,7 @@ check_new_feature_set(const xmlNode *new_cib)
  */
 static int
 check_cib_version_attr(const char *attr, const xmlNode *old_cib,
-                       const xmlNode *new_cib, const xmlNode *request,
-                       const xmlNode *input)
+                       const xmlNode *new_cib, const xmlNode *request)
 {
     const char *op = pcmk__xe_get(request, PCMK__XA_CIB_OP);
     int old_version = 0;
@@ -343,7 +397,6 @@ check_cib_version_attr(const char *attr, const xmlNode *old_cib,
     pcmk__err("%s went backwards in %s request: %d -> %d", attr, op,
               old_version, new_version);
     pcmk__log_xml_warn(request, "bad-request");
-    pcmk__log_xml_warn(input, "bad-input");
 
     return pcmk_rc_old_data;
 }
@@ -360,7 +413,6 @@ check_cib_version_attr(const char *attr, const xmlNode *old_cib,
  * \param[in] old_cib  \c PCMK_XE_CIB element before performing operation
  * \param[in] new_cib  \c PCMK_XE_CIB element from result of operation
  * \param[in] request  CIB request
- * \param[in] input    Input data for CIB request
  *
  * \return Standard Pacemaker return code
  *
@@ -369,18 +421,17 @@ check_cib_version_attr(const char *attr, const xmlNode *old_cib,
  */
 static int
 check_cib_versions(const xmlNode *old_cib, const xmlNode *new_cib,
-                   const xmlNode *request, const xmlNode *input)
+                   const xmlNode *request)
 {
     int rc = check_cib_version_attr(PCMK_XA_ADMIN_EPOCH, old_cib, new_cib,
-                                    request, input);
+                                    request);
 
     if (rc != pcmk_rc_undetermined) {
         return rc;
     }
 
     // @TODO Why aren't we checking PCMK_XA_NUM_UPDATES if epochs are equal?
-    rc = check_cib_version_attr(PCMK_XA_EPOCH, old_cib, new_cib, request,
-                                input);
+    rc = check_cib_version_attr(PCMK_XA_EPOCH, old_cib, new_cib, request);
     if (rc == pcmk_rc_undetermined) {
         rc = pcmk_rc_ok;
     }
@@ -439,13 +490,18 @@ set_update_origin(xmlNode *new_cib, const xmlNode *request)
 }
 
 int
-cib_perform_op(enum cib_variant variant, const char *op, uint32_t call_options,
-               cib__op_fn_t fn, const char *section, xmlNode *req,
-               xmlNode *input, bool manage_counters, bool *config_changed,
-               xmlNode **current_cib, xmlNode **result_cib, xmlNode **diff,
-               xmlNode **output)
+cib__perform_op_rw(enum cib_variant variant, cib__op_fn_t fn, xmlNode *req,
+                   bool *config_changed, xmlNode **cib, xmlNode **diff,
+                   xmlNode **output)
 {
     int rc = pcmk_rc_ok;
+
+    const char *op = NULL;
+    const char *section = NULL;
+    const char *user = NULL;
+    uint32_t call_options = cib_none;
+    bool enable_acl = false;
+    bool manage_version = true;
 
     /* PCMK_XE_CIB element containing version numbers from before the operation.
      * This may or may not point to a full CIB XML tree. Do not free, as this
@@ -454,94 +510,76 @@ cib_perform_op(enum cib_variant variant, const char *op, uint32_t call_options,
     xmlNode *old_versions = NULL;
 
     xmlNode *top = NULL;
-    xmlNode *working_cib = NULL;
+    const xmlDoc *saved_doc = NULL;
 
-    const char *user = NULL;
-    bool enable_acl = false;
-
-    pcmk__assert((op != NULL) && (fn != NULL) && (req != NULL)
+    pcmk__assert((fn != NULL) && (req != NULL)
                  && (config_changed != NULL) && (!*config_changed)
-                 && (current_cib != NULL) && (*current_cib != NULL)
-                 && (result_cib != NULL) && (*result_cib == NULL)
+                 && (cib != NULL) && (*cib != NULL)
                  && (diff != NULL) && (*diff == NULL)
                  && (output != NULL) && (*output == NULL));
 
+    op = pcmk__xe_get(req, PCMK__XA_CIB_OP);
+    section = pcmk__xe_get(req, PCMK__XA_CIB_SECTION);
     user = pcmk__xe_get(req, PCMK__XA_CIB_USER);
-    enable_acl = cib_acl_enabled(*current_cib, user);
+    pcmk__xe_get_flags(req, PCMK__XA_CIB_CALLOPT, &call_options, cib_none);
+
+    enable_acl = cib_acl_enabled(*cib, user);
+
+    pcmk__trace("Processing %s for section '%s', user '%s'", op,
+                pcmk__s(section, "(null)"), pcmk__s(user, "(null)"));
+    pcmk__log_xml_trace(req, "request");
 
     if (!should_copy_cib(op, section, call_options)) {
         // Make a copy of the top-level element to store version details
-        top = pcmk__xe_create(NULL, (const char *) (*current_cib)->name);
-        pcmk__xe_copy_attrs(top, *current_cib, pcmk__xaf_none);
+        top = pcmk__xe_create(NULL, (const char *) (*cib)->name);
+        pcmk__xe_copy_attrs(top, *cib, pcmk__xaf_none);
         old_versions = top;
 
-        pcmk__xml_commit_changes((*current_cib)->doc);
-        pcmk__xml_doc_set_flags((*current_cib)->doc, pcmk__xf_tracking);
-        if (enable_acl) {
-            pcmk__enable_acls((*current_cib)->doc, (*current_cib)->doc, user);
-        }
-
-        pcmk__trace("Processing %s for section '%s', user '%s'", op,
-                    pcmk__s(section, "(null)"), pcmk__s(user, "(null)"));
-        pcmk__log_xml_trace(req, "request");
-
-        rc = fn(op, call_options, section, req, input, current_cib, output);
-
-        /* Set working_cib to *current_cib after fn(), in case *current_cib
-         * points somewhere else now (for example, after a erase or full-CIB
-         * replace op).
-         */
-        working_cib = *current_cib;
-
-        /* @TODO Enable tracking and ACLs and calculate changes? If working_cib
-         * and *current_cib point to a new object, then change tracking and
-         * unpacked ACLs didn't carry over to it.
-         */
-
     } else {
-        working_cib = pcmk__xml_copy(NULL, *current_cib);
-        old_versions = *current_cib;
-
-        pcmk__xml_doc_set_flags(working_cib->doc, pcmk__xf_tracking);
-        if (enable_acl) {
-            pcmk__enable_acls((*current_cib)->doc, working_cib->doc, user);
-        }
-
-        pcmk__trace("Processing %s for section '%s', user '%s'", op,
-                    pcmk__s(section, "(null)"), pcmk__s(user, "(null)"));
-        pcmk__log_xml_trace(req, "request");
-
-        rc = fn(op, call_options, section, req, input, &working_cib, output);
-
-        /* @TODO This appears to be a hack to determine whether working_cib
-         * points to a new object now, without saving the old pointer (which may
-         * be invalid now) for comparison. Confirm this, and check more clearly.
-         */
-        if (!pcmk__xml_doc_all_flags_set(working_cib->doc, pcmk__xf_tracking)) {
-            pcmk__trace("Inferring changes after %s op", op);
-            pcmk__xml_commit_changes(working_cib->doc);
-            if (enable_acl) {
-                pcmk__enable_acls((*current_cib)->doc, working_cib->doc, user);
-            }
-            pcmk__xml_mark_changes(*current_cib, working_cib);
-        }
-
-        pcmk__assert(*current_cib != working_cib);
+        old_versions = *cib;
+        *cib = pcmk__xml_copy(NULL, *cib);
     }
 
-    // Allow ourselves to make any additional necessary changes
-    xml_acl_disable(working_cib);
+    if (pcmk__is_set(call_options, cib_transaction)) {
+        /* This is a request within a transaction, so don't commit changes yet.
+         * On success, we'll commit when we finish performing the whole commit-
+         * transaction operation. The tracking flag is already set, and ACLs
+         * have already been unpacked and applied.
+         */
+        pcmk__assert(pcmk__xml_doc_all_flags_set((*cib)->doc,
+                                                 pcmk__xf_tracking));
 
+    } else {
+        pcmk__xml_commit_changes((*cib)->doc);
+        pcmk__xml_doc_set_flags((*cib)->doc, pcmk__xf_tracking);
+        if (enable_acl) {
+            pcmk__enable_acls((*cib)->doc, (*cib)->doc, user);
+        }
+    }
+
+    saved_doc = (*cib)->doc;
+
+    rc = fn(req, cib, output);
     if (rc != pcmk_rc_ok) {
         goto done;
     }
 
-    if (working_cib == NULL) {
+    if (*cib == NULL) {
         rc = EINVAL;
         goto done;
     }
 
-    if (xml_acl_denied(working_cib)) {
+    // Sanity check: doc should not change and *cib must be the root
+    pcmk__assert(((*cib)->doc == saved_doc)
+                 && (*cib == xmlDocGetRootElement((*cib)->doc)));
+
+    // Tracking flag should still be set after operation
+    pcmk__assert(pcmk__xml_doc_all_flags_set((*cib)->doc, pcmk__xf_tracking));
+
+    // Allow ourselves to make any additional necessary changes
+    xml_acl_disable(*cib);
+
+    if (pcmk__xml_doc_all_flags_set((*cib)->doc, pcmk__xf_acl_denied)) {
         pcmk__trace("ACL rejected part or all of the proposed changes");
         rc = EACCES;
         goto done;
@@ -552,39 +590,52 @@ cib_perform_op(enum cib_variant variant, const char *op, uint32_t call_options,
      * is checked elsewhere.
      */
     if (variant != cib_file) {
-        rc = check_new_feature_set(working_cib);
+        rc = check_new_feature_set(*cib);
         if (rc != pcmk_rc_ok) {
             goto done;
         }
     }
 
-    rc = check_cib_versions(old_versions, working_cib, req, input);
+    rc = check_cib_versions(old_versions, *cib, req);
 
-    pcmk__strip_xml_text(working_cib);
+    pcmk__strip_xml_text(*cib);
+
+    if (pcmk__xe_attr_is_true(req, PCMK__XA_CIB_UPDATE)) {
+        /* This is a replace operation as a reply to a sync request. Keep
+         * whatever versions are in the received CIB.
+         */
+        manage_version = false;
+    }
 
     /* If we didn't make a copy, the diff will only be accurate for the
      * top-level PCMK_XE_CIB element
      */
-    *diff = xml_create_patchset(0, old_versions, working_cib, config_changed,
-                                manage_counters);
+    *diff = xml_create_patchset(0, old_versions, *cib, config_changed,
+                                manage_version);
 
     /* pcmk__xml_commit_changes() resets document private data, so call it even
-     * if there were no changes.
+     * if there were no changes. If this request is part of a transaction, we'll
+     * commit changes later, as part of the commit-transaction operation.
      */
-    pcmk__xml_commit_changes(working_cib->doc);
+    if (!pcmk__is_set(call_options, cib_transaction)) {
+        pcmk__xml_commit_changes((*cib)->doc);
+    }
 
     if (*diff == NULL) {
         goto done;
     }
 
+    /* If this request is within a transaction, *diff is the cumulative set of
+     * changes so far, since we don't commit changes between requests.
+     */
     pcmk__log_xml_patchset(LOG_INFO, *diff);
 
-    /* working_cib must not be modified after this point, except for the
-     * attributes for which pcmk__xa_filterable() returns true
+    /* *cib must not be modified after this point, except for the attributes for
+     * which pcmk__xa_filterable() returns true
      */
 
     if (*config_changed && !pcmk__is_set(call_options, cib_no_mtime)) {
-        rc = set_update_origin(working_cib, req);
+        rc = set_update_origin(*cib, req);
         if (rc != pcmk_rc_ok) {
             goto done;
         }
@@ -593,28 +644,27 @@ cib_perform_op(enum cib_variant variant, const char *op, uint32_t call_options,
     // Skip validation for status-only updates, since we allow anything there
     if ((rc == pcmk_rc_ok)
         && !pcmk__str_eq(section, PCMK_XE_STATUS, pcmk__str_casei)
-        && !pcmk__configured_schema_validates(working_cib)) {
+        && !pcmk__configured_schema_validates(*cib)) {
 
         rc = pcmk_rc_schema_validation;
     }
 
 done:
-    *result_cib = working_cib;
-
     /* @TODO This may not work correctly when !should_copy_cib(), since we don't
      * keep the original CIB.
      */
-    if ((rc != pcmk_rc_ok) && cib_acl_enabled(old_versions, user)
-        && xml_acl_filtered_copy(user, old_versions, working_cib, result_cib)) {
+    if ((rc != pcmk_rc_ok) && cib_acl_enabled(old_versions, user)) {
+        xmlNode *saved_cib = *cib;
 
-        if (*result_cib == NULL) {
+        *cib = pcmk__acl_filtered_copy(user, old_versions->doc, *cib);
+        if (*cib == NULL) {
             pcmk__debug("Pre-filtered the entire cib result");
         }
-        pcmk__xml_free(working_cib);
+
+        pcmk__xml_free(saved_cib);
     }
 
     pcmk__xml_free(top);
-    pcmk__trace("Done");
     return rc;
 }
 
@@ -644,12 +694,7 @@ cib__create_op(cib_t *cib, const char *op, const char *host,
     pcmk__trace("Sending call options: %.8lx, %d", (long) call_options,
                 call_options);
     pcmk__xe_set_int(*op_msg, PCMK__XA_CIB_CALLOPT, call_options);
-
-    if (data != NULL) {
-        xmlNode *wrapper = pcmk__xe_create(*op_msg, PCMK__XE_CIB_CALLDATA);
-
-        pcmk__xml_copy(wrapper, data);
-    }
+    cib__set_calldata(*op_msg, data);
 
     return pcmk_rc_ok;
 }
@@ -734,12 +779,9 @@ cib_native_callback(cib_t * cib, xmlNode * msg, int call_id, int rc)
     cib_callback_client_t *blob = NULL;
 
     if (msg != NULL) {
-        xmlNode *wrapper = NULL;
-
         pcmk__xe_get_int(msg, PCMK__XA_CIB_RC, &rc);
         pcmk__xe_get_int(msg, PCMK__XA_CIB_CALLID, &call_id);
-        wrapper = pcmk__xe_first_child(msg, PCMK__XE_CIB_CALLDATA, NULL, NULL);
-        output = pcmk__xe_first_child(wrapper, NULL, NULL, NULL);
+        output = cib__get_calldata(msg);
     }
 
     blob = cib__lookup_id(call_id);
@@ -771,7 +813,7 @@ cib_native_callback(cib_t * cib, xmlNode * msg, int call_id, int rc)
 }
 
 void
-cib_native_notify(gpointer data, gpointer user_data)
+cib_native_notify(void *data, void *user_data)
 {
     xmlNode *msg = user_data;
     cib_notify_client_t *entry = data;
@@ -808,8 +850,10 @@ cib_internal_op(cib_t * cib, const char *op, const char *host,
                 const char *section, xmlNode * data,
                 xmlNode ** output_data, int call_options, const char *user_name)
 {
-    /* Note: *output_data gets set only for create and query requests. There are
-     * a lot of opportunities to clean up, clarify, check/enforce things, etc.
+    /* @COMPAT *output_data gets set only for create and query requests. Setting
+     * it for create requests is deprecated since 2.1.8. When that behavior is
+     * removed, we can restrict freeing it to read-only operations
+     * (cib__perform_op_ro()).
      */
     int (*delegate)(cib_t *cib, const char *op, const char *host,
                     const char *section, xmlNode *data, xmlNode **output_data,
@@ -873,9 +917,7 @@ cib_apply_patch_event(xmlNode *event, xmlNode *input, xmlNode **output,
         *output = pcmk__xml_copy(NULL, input);
     }
 
-    rc = cib__process_apply_patch(NULL, cib_none, NULL, event, diff, output,
-                                  NULL);
-    rc = pcmk_rc2legacy(rc);
+    rc = xml_apply_patchset(*output, diff, true);
     if (rc == pcmk_ok) {
         return pcmk_ok;
     }
@@ -1017,7 +1059,6 @@ cib__clean_up_connection(cib_t **cib)
     }
 
     rc = (*cib)->cmds->signoff(*cib);
-    cib_delete(*cib);
-    *cib = NULL;
+    g_clear_pointer(cib, cib_delete);
     return pcmk_legacy2rc(rc);
 }

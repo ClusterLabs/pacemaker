@@ -13,7 +13,7 @@
 #include <stdlib.h>                           // NULL, free, size_t
 
 #include <corosync/cpg.h>                     // cpg_handle_t, cpg_name
-#include <glib.h>                             // gpointer
+#include <glib.h>                             // g_clear_pointer
 #include <libxml/tree.h>                      // xmlNode
 
 #include <crm/cluster.h>                      // pcmk_cluster_connect
@@ -30,6 +30,8 @@ handle_cpg_reply(const char *remote_peer, xmlNode *request)
 {
     const char *op = pcmk__xe_get(request, PCMK__XA_ST_OP);
 
+    pcmk__debug("Processing %s reply from peer %s", op, remote_peer);
+
     if (pcmk__str_eq(op, STONITH_OP_QUERY, pcmk__str_none)) {
         process_remote_stonith_query(request);
 
@@ -43,8 +45,6 @@ handle_cpg_reply(const char *remote_peer, xmlNode *request)
         pcmk__log_xml_warn(request, "UnknownOp");
         return;
     }
-
-    pcmk__debug("Processed %s reply from peer %s", op, remote_peer);
 }
 
 static void
@@ -139,7 +139,8 @@ fenced_cpg_dispatch(cpg_handle_t handle, const struct cpg_name *group_name,
 {
     xmlNode *xml = NULL;
     const char *from = NULL;
-    char *data = pcmk__cpg_message_data(handle, nodeid, pid, msg, &from);
+    char *data = pcmk__cpg_message_data(handle, nodeid, pid, msg, msg_len,
+                                        &from);
 
     if (data == NULL) {
         return;
@@ -167,13 +168,19 @@ fenced_cpg_dispatch(cpg_handle_t handle, const struct cpg_name *group_name,
  * \param[in] unused Unused
  */
 static void
-fenced_cpg_destroy(gpointer unused)
+fenced_cpg_destroy(void *unused)
 {
     pcmk__crit("Lost connection to cluster layer, shutting down");
-    stonith_shutdown(0);
+    pcmk__daemon_quit(&fenced, CRM_EX_DISCONNECT);
 }
 #endif // SUPPORT_COROSYNC
 
+/*!
+ * \internal
+ * \brief Initialize \c fenced_cluster and connect to the cluster layer
+ *
+ * \return Standard Pacemaker return code
+ */
 int
 fenced_cluster_connect(void)
 {
@@ -192,13 +199,20 @@ fenced_cluster_connect(void)
     pcmk__cluster_set_status_callback(&fenced_peer_change_cb);
 
     rc = pcmk_cluster_connect(fenced_cluster);
-    if (rc != pcmk_rc_ok) {
+
+    if (rc == pcmk_rc_ok) {
+        pcmk__info("Cluster connection active");
+    } else {
         pcmk__err("Cluster connection failed");
     }
 
     return rc;
 }
 
+/*!
+ * \internal
+ * \brief Disconnect from the cluster layer and free \c fenced_cluster
+ */
 void
 fenced_cluster_disconnect(void)
 {

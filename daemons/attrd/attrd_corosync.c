@@ -82,7 +82,7 @@ attrd_peer_message(pcmk__node_status_t *peer, xmlNode *xml)
         return;
     }
 
-    if (attrd_shutting_down()) {
+    if (attrd.shutting_down) {
         /* If we're shutting down, we want to continue responding to election
          * ops as long as we're a cluster member (because our vote may be
          * needed). Ignore all other messages.
@@ -150,7 +150,8 @@ attrd_cpg_dispatch(cpg_handle_t handle, const struct cpg_name *group_name,
 {
     xmlNode *xml = NULL;
     const char *from = NULL;
-    char *data = pcmk__cpg_message_data(handle, nodeid, pid, msg, &from);
+    char *data = pcmk__cpg_message_data(handle, nodeid, pid, msg, msg_len,
+                                        &from);
 
     if (data == NULL) {
         return;
@@ -177,16 +178,15 @@ attrd_cpg_dispatch(cpg_handle_t handle, const struct cpg_name *group_name,
  * \param[in] unused Unused
  */
 static void
-attrd_cpg_destroy(gpointer unused)
+attrd_cpg_destroy(void *unused)
 {
-    if (attrd_shutting_down()) {
+    if (attrd.shutting_down) {
         pcmk__info("Disconnected from Corosync process group");
-
-    } else {
-        pcmk__crit("Lost connection to Corosync process group, shutting down");
-        attrd_exit_status = CRM_EX_DISCONNECT;
-        attrd_shutdown(0);
+        return;
     }
+
+    pcmk__crit("Lost connection to Corosync process group, shutting down");
+    pcmk__daemon_quit(&attrd, CRM_EX_DISCONNECT);
 }
 #endif // SUPPORT_COROSYNC
 
@@ -361,7 +361,7 @@ update_attr_on_host(attribute_t *a, const pcmk__node_status_t *peer,
         if (a->timeout_ms && a->timer) {
             pcmk__trace("Delaying write of %s %s for dampening", attr,
                         pcmk__readable_interval(a->timeout_ms));
-            mainloop_timer_start(a->timer);
+            pcmk__main_loop_timer_start(a->timer);
         } else {
             attrd_write_or_elect_attribute(a);
         }
@@ -433,7 +433,7 @@ attrd_peer_update_one(const pcmk__node_status_t *peer, xmlNode *xml,
         pcmk__xe_remove_attr(xml, PCMK__XA_ATTR_HOST_ID);
         g_hash_table_iter_init(&vIter, a->values);
 
-        while (g_hash_table_iter_next(&vIter, (gpointer *) & host, NULL)) {
+        while (g_hash_table_iter_next(&vIter, (void **) &host, NULL)) {
             update_attr_on_host(a, peer, xml, attr, value, host, filter);
         }
 
@@ -460,10 +460,10 @@ broadcast_unseen_local_values(void)
     xmlNode *sync = NULL;
 
     g_hash_table_iter_init(&aIter, attributes);
-    while (g_hash_table_iter_next(&aIter, NULL, (gpointer *) & a)) {
+    while (g_hash_table_iter_next(&aIter, NULL, (void **) &a)) {
 
         g_hash_table_iter_init(&vIter, a->values);
-        while (g_hash_table_iter_next(&vIter, NULL, (gpointer *) & v)) {
+        while (g_hash_table_iter_next(&vIter, NULL, (void **) &v)) {
 
             if (!pcmk__is_set(v->flags, attrd_value_from_peer)
                 && pcmk__str_eq(v->nodename, attrd_cluster->priv->node_name,
@@ -487,6 +487,12 @@ broadcast_unseen_local_values(void)
     }
 }
 
+/*!
+ * \internal
+ * \brief Initialize \c attrd_cluster and connect to the cluster layer
+ *
+ * \return Standard Pacemaker return code
+ */
 int
 attrd_cluster_connect(void)
 {
@@ -505,18 +511,29 @@ attrd_cluster_connect(void)
     pcmk__cluster_set_status_callback(&attrd_peer_change_cb);
 
     rc = pcmk_cluster_connect(attrd_cluster);
-    if (rc != pcmk_rc_ok) {
+
+    if (rc == pcmk_rc_ok) {
+        pcmk__info("Cluster connection active");
+    } else {
         pcmk__err("Cluster connection failed");
     }
 
     return rc;
 }
 
+/*!
+ * \internal
+ * \brief Disconnect from the cluster layer and free \c attrd_cluster
+ */
 void
 attrd_cluster_disconnect(void)
 {
+    if (attrd_cluster == NULL) {
+        return;
+    }
+
     pcmk_cluster_disconnect(attrd_cluster);
-    pcmk_cluster_free(attrd_cluster);
+    g_clear_pointer(&attrd_cluster, pcmk_cluster_free);
 }
 
 void
@@ -527,7 +544,7 @@ attrd_peer_clear_failure(pcmk__request_t *request)
     const char *host = pcmk__xe_get(xml, PCMK__XA_ATTR_HOST);
     const char *op = pcmk__xe_get(xml, PCMK__XA_ATTR_CLEAR_OPERATION);
     const char *interval_spec = pcmk__xe_get(xml, PCMK__XA_ATTR_CLEAR_INTERVAL);
-    guint interval_ms = 0U;
+    unsigned int interval_ms = 0;
     char *attr = NULL;
     GHashTableIter iter;
     regex_t regex;
@@ -550,7 +567,7 @@ attrd_peer_clear_failure(pcmk__request_t *request)
     pcmk__xe_remove_attr(xml, PCMK__XA_ATTR_VALUE);
 
     g_hash_table_iter_init(&iter, attributes);
-    while (g_hash_table_iter_next(&iter, (gpointer *) &attr, NULL)) {
+    while (g_hash_table_iter_next(&iter, (void **) &attr, NULL)) {
         if (regexec(&regex, attr, 0, NULL, 0) == 0) {
             pcmk__trace("Matched %s when clearing %s", attr,
                         pcmk__s(rsc, "all resources"));
@@ -616,7 +633,7 @@ attrd_erase_removed_peer_attributes(void)
     }
 
     g_hash_table_iter_init(&iter, removed_peers);
-    while (g_hash_table_iter_next(&iter, (gpointer *) &host, NULL)) {
+    while (g_hash_table_iter_next(&iter, (void **) &host, NULL)) {
         attrd_cib_erase_transient_attrs(host);
         g_hash_table_iter_remove(&iter);
     }
@@ -642,7 +659,7 @@ attrd_peer_remove(const char *host, bool uncache, const char *source)
                  host, source, (uncache? "and" : "without"));
 
     g_hash_table_iter_init(&aIter, attributes);
-    while (g_hash_table_iter_next(&aIter, NULL, (gpointer *) & a)) {
+    while (g_hash_table_iter_next(&aIter, NULL, (void **) &a)) {
         if(g_hash_table_remove(a->values, host)) {
             pcmk__debug("Removed %s[%s] for peer %s", a->id, host, source);
         }
@@ -702,9 +719,9 @@ attrd_peer_sync(pcmk__node_status_t *peer)
     pcmk__xe_set(sync, PCMK_XA_TASK, PCMK__ATTRD_CMD_SYNC_RESPONSE);
 
     g_hash_table_iter_init(&aIter, attributes);
-    while (g_hash_table_iter_next(&aIter, NULL, (gpointer *) & a)) {
+    while (g_hash_table_iter_next(&aIter, NULL, (void **) &a)) {
         g_hash_table_iter_init(&vIter, a->values);
-        while (g_hash_table_iter_next(&vIter, NULL, (gpointer *) & v)) {
+        while (g_hash_table_iter_next(&vIter, NULL, (void **) &v)) {
             pcmk__debug("Syncing %s[%s]='%s' to %s", a->id, v->nodename,
                         readable_value(v), readable_peer(peer));
             attrd_add_value_xml(sync, a, v, false);

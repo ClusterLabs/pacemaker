@@ -1,5 +1,5 @@
 /*
- * Copyright 2017-2025 the Pacemaker project contributors
+ * Copyright 2017-2026 the Pacemaker project contributors
  *
  * The version control history for this file may have further details.
  *
@@ -17,6 +17,8 @@
 #include <unistd.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+
+#include <glib.h>               // gchar, g_*, GError, G_*
 
 #include <crm/crm.h>
 #include "pacemaker-execd.h"
@@ -72,7 +74,7 @@ static struct {
  *       [a-zA-Z0-9_] characters and do not start with a digit.
  */
 static bool
-valid_env_var_name(const gchar *name)
+valid_env_var_name(const char *name)
 {
     if (!isalpha(*name) && (*name != '_')) {
         // Invalid first character
@@ -104,7 +106,7 @@ valid_env_var_name(const gchar *name)
 static void
 load_env_var_line(const char *line)
 {
-    gint argc = 0;
+    int argc = 0;
     gchar **argv = NULL;
     GError *error = NULL;
 
@@ -301,7 +303,7 @@ remoted_spawn_pidone(int argc, char **argv)
         int sig = 0;
 
         sigwait(&set, &sig);
-        for (int i = 0; i < PCMK__NELEM(sigmap); i++) {
+        for (int i = 0; i < G_N_ELEMENTS(sigmap); i++) {
             if (sigmap[i].sig == sig) {
                 sigmap[i].handler();
                 break;

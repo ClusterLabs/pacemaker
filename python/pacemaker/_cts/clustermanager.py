@@ -17,21 +17,11 @@ from pacemaker.buildoptions import BuildOptions
 from pacemaker.exitstatus import ExitStatus
 from pacemaker._cts.CTS import NodeStatus
 from pacemaker._cts.audits import AuditResource
-from pacemaker._cts.cib import ConfigFactory
-from pacemaker._cts.environment import EnvFactory
+from pacemaker._cts.cib import create_config
 from pacemaker._cts import logging
 from pacemaker._cts.patterns import PatternSelector
-from pacemaker._cts.remote import RemoteFactory
+from pacemaker._cts.remote import RemoteExec
 from pacemaker._cts.watcher import LogWatcher
-
-# pylint doesn't understand that self._rsh is callable (it stores the
-# singleton instance of RemoteExec, as returned by the getInstance method
-# of RemoteFactory).
-# @TODO See if type annotations fix this.
-
-# I think we could also fix this by getting rid of the getInstance methods,
-# but that's a project for another day.  For now, just disable the warning.
-# pylint: disable=not-callable
 
 # ClusterManager has a lot of methods.
 # pylint: disable=too-many-public-methods
@@ -48,7 +38,7 @@ class ClusterManager(UserDict):
     Among other things, this class tracks the state every node is expected to be in.
     """
 
-    def __init__(self):
+    def __init__(self, env):
         """Create a new ClusterManager instance."""
         # Eventually, ClusterManager should not be a UserDict subclass.  Until
         # that point...
@@ -57,18 +47,17 @@ class ClusterManager(UserDict):
 
         self._cib_installed = False
 
-        self.env = EnvFactory().getInstance()
+        self.env = env
         self.expected_status = {}
         self.name = self.env["Name"]
         # pylint: disable=invalid-name
         self.ns = NodeStatus(self.env)
         self.our_node = os.uname()[1].lower()
         self.partitions_expected = 1
-        self.rsh = RemoteFactory().getInstance()
+        self.rsh = RemoteExec()
         self.templates = PatternSelector(self.name)
 
-        self._cib_factory = ConfigFactory(self)
-        self._cib = self._cib_factory.create_config(self.env["Schema"])
+        self._cib = create_config(self.env)
         self._cib_sync = {}
 
     def clear_instance_errors_to_ignore(self):
@@ -84,14 +73,6 @@ class ClusterManager(UserDict):
     def errors_to_ignore(self):
         """Return a list of known error messages that should be ignored."""
         return self.templates.get_patterns("BadNewsIgnore")
-
-    def log(self, args):
-        """Log a message."""
-        logging.log(args)
-
-    def debug(self, args):
-        """Log a debug message."""
-        logging.debug(args)
 
     def upcount(self):
         """Return how many nodes are up."""
@@ -110,14 +91,14 @@ class ClusterManager(UserDict):
         This includes various init scripts and data, daemons, fencing agents, etc.
         """
         for node in self.env["nodes"]:
-            self.rsh(node, f"{BuildOptions.DAEMON_DIR}/cts-support {command}")
+            self.rsh.call(node, f"{BuildOptions.DAEMON_DIR}/cts-support {command}")
 
     def prepare_fencing_watcher(self):
         """Return a LogWatcher object that watches for fencing log messages."""
         # If we don't have quorum now but get it as a result of starting this node,
         # then a bunch of nodes might get fenced
-        if self.has_quorum(None):
-            self.debug("Have quorum")
+        if self.has_quorum():
+            logging.debug("Have quorum")
             return None
 
         if not self.templates["Pat:Fencing_start"]:
@@ -149,28 +130,28 @@ class ClusterManager(UserDict):
         peer_list = []
         peer_state = {}
 
-        self.debug(f"Looking for nodes that were fenced as a result of {node} starting")
+        logging.debug(f"Looking for nodes that were fenced as a result of {node} starting")
 
         # If we just started a node, we may now have quorum (and permission to fence)
         if not stonith:
-            self.debug("Nothing to do")
+            logging.debug("Nothing to do")
             return peer_list
 
-        q = self.has_quorum(None)
+        q = self.has_quorum()
         if not q and len(self.env["nodes"]) > 2:
             # We didn't gain quorum - we shouldn't have shot anyone
-            self.debug(f"Quorum: {q} Len: {len(self.env['nodes'])}")
+            logging.debug(f"Quorum: {q} Len: {len(self.env['nodes'])}")
             return peer_list
 
         for n in self.env["nodes"]:
             peer_state[n] = "unknown"
 
         # Now see if any states need to be updated
-        self.debug(f"looking for: {stonith.regexes!r}")
+        logging.debug(f"looking for: {stonith.regexes!r}")
         shot = stonith.look(0)
 
         while shot:
-            self.debug(f"Found: {shot!r}")
+            logging.debug(f"Found: {shot!r}")
             del stonith.regexes[stonith.whichmatch]
 
             # Extract node name
@@ -190,14 +171,14 @@ class ClusterManager(UserDict):
                 logging.log(f"ERROR: Unknown stonith match: {shot!r}")
 
             elif peer not in peer_list:
-                self.debug(f"Found peer: {peer}")
+                logging.debug(f"Found peer: {peer}")
                 peer_list.append(peer)
 
             # Get the next one
             shot = stonith.look(60)
 
         for peer in peer_list:
-            self.debug(f"   Peer {peer} was fenced as a result of {node} starting: {peer_state[peer]}")
+            logging.debug(f"   Peer {peer} was fenced as a result of {node} starting: {peer_state[peer]}")
             if self.env["at-boot"]:
                 self.expected_status[peer] = "up"
             else:
@@ -208,7 +189,7 @@ class ClusterManager(UserDict):
                 shot = stonith.look(60)
 
                 while stonith.regexes and shot:
-                    self.debug(f"Found: {shot!r}")
+                    logging.debug(f"Found: {shot!r}")
                     del stonith.regexes[stonith.whichmatch]
                     shot = stonith.look(60)
 
@@ -229,14 +210,14 @@ class ClusterManager(UserDict):
     def _install_config(self, node):
         """Remove and re-install the CIB on the first node in the cluster."""
         if not self.ns.wait_for_node(node):
-            self.log(f"Node {node} is not up.")
+            logging.log(f"Node {node} is not up.")
             return
 
         if node in self._cib_sync or not self.env["overwrite_cib"]:
             return
 
         self._cib_sync[node] = True
-        self.rsh(node, f"rm -f {BuildOptions.CIB_DIR}/cib*")
+        self.rsh.call(node, f"rm -f {BuildOptions.CIB_DIR}/cib*")
 
         # Only install the CIB on the first node, all the other ones will pick it up from there
         if self._cib_installed:
@@ -244,7 +225,7 @@ class ClusterManager(UserDict):
 
         self._cib_installed = True
         if self.env["CIBfilename"]:
-            self.log(f"Installing CIB ({self.env['CIBfilename']}) on node {node}")
+            logging.log(f"Installing CIB ({self.env['CIBfilename']}) on node {node}")
 
             rc = self.rsh.copy(self.env["CIBfilename"], "root@" + (self.templates["CIBfile"] % node))
 
@@ -252,14 +233,14 @@ class ClusterManager(UserDict):
                 raise ValueError(f"Can not scp file to {node} {rc}")
 
         else:
-            self.log(f"Installing Generated CIB on node {node}")
+            logging.log(f"Installing Generated CIB on node {node}")
             self._cib.install(node)
 
-        self.rsh(node, f"chown {BuildOptions.DAEMON_USER} {BuildOptions.CIB_DIR}/cib.xml")
+        self.rsh.call(node, f"chown {BuildOptions.DAEMON_USER} {BuildOptions.CIB_DIR}/cib.xml")
 
     def start_cm(self, node, verbose=False):
         """Start up the cluster manager on a given node."""
-        log_fn = logging.log if verbose else self.debug
+        log_fn = logging.log if verbose else logging.debug
         log_fn(f"Starting {self.name} on node {node}")
 
         if node not in self.expected_status:
@@ -293,7 +274,7 @@ class ClusterManager(UserDict):
         stonith = self.prepare_fencing_watcher()
         watch.set_watch()
 
-        (rc, _) = self.rsh(node, self.templates["StartCmd"])
+        (rc, _) = self.rsh.call(node, self.templates["StartCmd"])
         if rc != 0:
             logging.log(f"Warn: Start command failed on node {node}")
             self.fencing_cleanup(node, stonith)
@@ -319,22 +300,22 @@ class ClusterManager(UserDict):
 
     def start_cm_async(self, node, verbose=False):
         """Start up the cluster manager on a given node without blocking."""
-        log_fn = logging.log if verbose else self.debug
+        log_fn = logging.log if verbose else logging.debug
         log_fn(f"Starting {self.name} on node {node}")
 
         self._install_config(node)
-        self.rsh(node, self.templates["StartCmd"], synchronous=False)
+        self.rsh.call_async(node, self.templates["StartCmd"])
         self.expected_status[node] = "up"
 
     def stop_cm(self, node, verbose=False, force=False):
         """Stop the cluster manager on a given node."""
-        log_fn = logging.log if verbose else self.debug
+        log_fn = logging.log if verbose else logging.debug
         log_fn(f"Stopping {self.name} on node {node}")
 
         if self.expected_status[node] != "up" and not force:
             return True
 
-        (rc, _) = self.rsh(node, self.templates["StopCmd"])
+        (rc, _) = self.rsh.call(node, self.templates["StopCmd"])
         if rc == 0:
             # Make sure we can continue even if corosync leaks
             self.expected_status[node] = "down"
@@ -346,23 +327,18 @@ class ClusterManager(UserDict):
 
     def stop_cm_async(self, node):
         """Stop the cluster manager on a given node without blocking."""
-        self.debug(f"Stopping {self.name} on node {node}")
+        logging.debug(f"Stopping {self.name} on node {node}")
 
-        self.rsh(node, self.templates["StopCmd"], synchronous=False)
+        self.rsh.call_async(node, self.templates["StopCmd"])
         self.expected_status[node] = "down"
 
-    def startall(self, nodelist=None, verbose=False, quick=False):
-        """Start the cluster manager on every node in the cluster, or on every node in nodelist."""
-        if not nodelist:
-            nodelist = self.env["nodes"]
+    def startall(self):
+        """Start the cluster manager on every node in the cluster."""
+        nodelist = self.env["nodes"]
 
         for node in nodelist:
             if self.expected_status[node] == "down":
                 self.ns.wait_for_all_nodes(nodelist, 300)
-
-        if not quick:
-            # This is used for "basic sanity checks", so only start one node ...
-            return self.start_cm(nodelist[0], verbose=verbose)
 
         # Approximation of SimulStartList for --boot
         watchpats = [
@@ -382,11 +358,11 @@ class ClusterManager(UserDict):
                            self.env["dead_time"] + 10)
         watch.set_watch()
 
-        if not self.start_cm(nodelist[0], verbose=verbose):
+        if not self.start_cm(nodelist[0], verbose=True):
             return False
 
         for node in nodelist:
-            self.start_cm_async(node, verbose=verbose)
+            self.start_cm_async(node, verbose=True)
 
         watch.look_for_all()
         if watch.unmatched:
@@ -399,28 +375,22 @@ class ClusterManager(UserDict):
 
         return True
 
-    def stopall(self, nodelist=None, verbose=False, force=False):
-        """Stop the cluster manager on every node in the cluster, or on every node in nodelist."""
+    def stopall(self, force=False):
+        """Stop the cluster manager on every node in the cluster."""
         ret = True
-
-        if not nodelist:
-            nodelist = self.env["nodes"]
 
         for node in self.env["nodes"]:
             if self.expected_status[node] == "up" or force:
-                if not self.stop_cm(node, verbose=verbose, force=force):
+                if not self.stop_cm(node, verbose=True, force=force):
                     ret = False
 
         return ret
 
-    def statall(self, nodelist=None):
-        """Return the status of the cluster manager on every node in the cluster, or on every node in nodelist."""
+    def statall(self):
+        """Return the status of the cluster manager on every node in the cluster."""
         result = {}
 
-        if not nodelist:
-            nodelist = self.env["nodes"]
-
-        for node in nodelist:
+        for node in self.env["nodes"]:
             if self.stat_cm(node):
                 result[node] = "up"
             else:
@@ -428,38 +398,32 @@ class ClusterManager(UserDict):
 
         return result
 
-    def isolate_node(self, target, nodes=None):
-        """Break communication between the target node and all other nodes in the cluster, or nodes."""
-        if not nodes:
-            nodes = self.env["nodes"]
-
+    def isolate_node(self, target, nodes):
+        """Break communication between the target node and the given other nodes."""
         for node in nodes:
             if node == target:
                 continue
 
-            (rc, _) = self.rsh(target, self.templates["BreakCommCmd"] % node)
+            (rc, _) = self.rsh.call(target, self.templates["BreakCommCmd"] % node)
             if rc != 0:
                 logging.log(f"Could not break the communication between {target} and {node}: {rc}")
                 return False
 
-            self.debug(f"Communication cut between {target} and {node}")
+            logging.debug(f"Communication cut between {target} and {node}")
 
         return True
 
-    def unisolate_node(self, target, nodes=None):
-        """Re-establish communication between the target node and all other nodes in the cluster, or nodes."""
-        if not nodes:
-            nodes = self.env["nodes"]
-
+    def unisolate_node(self, target, nodes):
+        """Re-establish communication between the target node and the given other nodes."""
         for node in nodes:
             if node == target:
                 continue
 
             # Limit the amount of time we have asynchronous connectivity for
             # Restore both sides as simultaneously as possible
-            self.rsh(target, self.templates["FixCommCmd"] % node, synchronous=False)
-            self.rsh(node, self.templates["FixCommCmd"] % target, synchronous=False)
-            self.debug(f"Communication restored between {target} and {node}")
+            self.rsh.call_async(target, self.templates["FixCommCmd"] % node)
+            self.rsh.call_async(node, self.templates["FixCommCmd"] % target)
+            logging.debug(f"Communication restored between {target} and {node}")
 
     def prepare(self):
         """
@@ -503,24 +467,24 @@ class ClusterManager(UserDict):
                                 self.env["log_kind"], "ClusterIdle")
         idle_watch.set_watch()
 
-        (_, out) = self.rsh(node, self.templates["StatusCmd"] % node, verbose=1)
+        (_, out) = self.rsh.call(node, self.templates["StatusCmd"] % node, verbose=1)
 
         if not out:
             out = ""
         else:
             out = out[0].strip()
 
-        self.debug(f"Node {node} status: '{out}'")
+        logging.debug(f"Node {node} status: '{out}'")
 
         if out.find('ok') < 0:
             if self.expected_status[node] == "up":
-                self.log(f"Node status for {node} is down but we think it should be {self.expected_status[node]}")
+                logging.log(f"Node status for {node} is down but we think it should be {self.expected_status[node]}")
 
             self.expected_status[node] = "down"
             return 0
 
         if self.expected_status[node] == "down":
-            self.log(f"Node status for {node} is up but we think it should be {self.expected_status[node]}: {out}")
+            logging.log(f"Node status for {node} is up but we think it should be {self.expected_status[node]}: {out}")
 
         self.expected_status[node] = "up"
 
@@ -536,7 +500,7 @@ class ClusterManager(UserDict):
         # fall back to syslog-ng and wait
         if not idle_watch.look():
             # just up
-            self.debug(f"Warn: Node {node} is unstable: {out}")
+            logging.debug(f"Warn: Node {node} is unstable: {out}")
             return 1
 
         # Up and stable
@@ -552,23 +516,23 @@ class ClusterManager(UserDict):
         if self.test_node_cm(node) == 2:
             return True
 
-        self.log(f"Warn: Node {node} not stable")
+        logging.log(f"Warn: Node {node} not stable")
         return False
 
-    def _partition_stable(self, nodes, timeout=None):
+    def _partition_stable(self, nodes, timeout):
         """Return whether or not all nodes in the given partition are stable."""
         watchpats = [
             "Current ping state: S_IDLE",
             self.templates["Pat:DC_IDLE"],
         ]
 
-        self.debug("Waiting for cluster stability...")
+        logging.debug("Waiting for cluster stability...")
 
         if timeout is None:
             timeout = self.env["dead_time"]
 
         if len(nodes) < 3:
-            self.debug("Cluster is inactive")
+            logging.debug("Cluster is inactive")
             return True
 
         idle_watch = LogWatcher(self.env["LogFileName"], watchpats, nodes.split(),
@@ -577,12 +541,12 @@ class ClusterManager(UserDict):
 
         for node in nodes.split():
             # have each node dump its current state
-            self.rsh(node, self.templates["StatusCmd"] % node, verbose=1)
+            self.rsh.call(node, self.templates["StatusCmd"] % node, verbose=1)
 
         ret = idle_watch.look()
 
         while ret:
-            self.debug(ret)
+            logging.debug(ret)
 
             for node in nodes.split():
                 if re.search(node, ret):
@@ -590,7 +554,7 @@ class ClusterManager(UserDict):
 
             ret = idle_watch.look()
 
-        self.debug(f"Warn: Partition {nodes!r} not IDLE after {timeout}s")
+        logging.debug(f"Warn: Partition {nodes!r} not IDLE after {timeout}s")
         return False
 
     def cluster_stable(self, timeout=None, double_check=False):
@@ -621,7 +585,7 @@ class ClusterManager(UserDict):
         Check the given status_line, or query the cluster if None.
         """
         if not status_line:
-            (_, out) = self.rsh(node, self.templates["StatusCmd"] % node, verbose=1)
+            (_, out) = self.rsh.call(node, self.templates["StatusCmd"] % node, verbose=1)
 
             if out:
                 status_line = out[0].strip()
@@ -648,7 +612,7 @@ class ClusterManager(UserDict):
 
     def active_resources(self, node):
         """Return a list of primitive resources active on the given node."""
-        (_, output) = self.rsh(node, "crm_resource -c", verbose=1)
+        (_, output) = self.rsh.call(node, "crm_resource -c", verbose=1)
         resources = []
         for line in output:
             if not re.search("^Resource", line):
@@ -668,12 +632,12 @@ class ClusterManager(UserDict):
                 continue
 
             cmd = self.templates["RscRunning"] % rid
-            (rc, lines) = self.rsh(node, cmd)
+            (rc, lines) = self.rsh.call(node, cmd)
 
             if rc == 127:
-                self.log(f"Command '{cmd}' failed. Binary or pacemaker-cts package not installed?")
+                logging.log(f"Command '{cmd}' failed. Binary or pacemaker-cts package not installed?")
                 for line in lines:
-                    self.log(f"Output: {line} ")
+                    logging.log(f"Output: {line} ")
 
             elif rc == 0:
                 resource_nodes.append(node)
@@ -691,19 +655,19 @@ class ClusterManager(UserDict):
 
         for node in self.env["nodes"]:
             if self.expected_status[node] != "up":
-                self.debug(f"Node {node} is down... skipping")
+                logging.debug(f"Node {node} is down... skipping")
                 continue
 
-            (_, out) = self.rsh(node, self.templates["PartitionCmd"], verbose=1)
+            (_, out) = self.rsh.call(node, self.templates["PartitionCmd"], verbose=1)
 
             if not out:
-                self.log(f"no partition details for {node}")
+                logging.log(f"no partition details for {node}")
                 continue
 
             partition = out[0].strip()
 
             if len(partition) <= 2:
-                self.log(f"bad partition details for {node}")
+                logging.log(f"bad partition details for {node}")
                 continue
 
             nodes = partition.split()
@@ -716,30 +680,23 @@ class ClusterManager(UserDict):
                     found = 1
 
             if found == 0:
-                self.debug(f"Adding partition from {node}: {partition}")
+                logging.debug(f"Adding partition from {node}: {partition}")
                 ccm_partitions.append(partition)
             else:
-                self.debug(f"Partition '{partition}' from {node} is consistent with existing entries")
+                logging.debug(f"Partition '{partition}' from {node} is consistent with existing entries")
 
-        self.debug(f"Found partitions: {ccm_partitions!r}")
+        logging.debug(f"Found partitions: {ccm_partitions!r}")
         return ccm_partitions
 
-    def has_quorum(self, node_list):
+    def has_quorum(self):
         """Return whether or not the cluster has quorum."""
-        # If we are auditing a partition, then one side will
-        #   have quorum and the other not.
-        # So the caller needs to tell us which we are checking
-        # If no value for node_list is specified... assume all nodes
-        if not node_list:
-            node_list = self.env["nodes"]
-
-        for node in node_list:
+        for node in self.env["nodes"]:
             if self.expected_status[node] != "up":
                 continue
 
-            (rc, quorum) = self.rsh(node, self.templates["QuorumCmd"], verbose=1)
+            (rc, quorum) = self.rsh.call(node, self.templates["QuorumCmd"], verbose=1)
             if rc != ExitStatus.OK:
-                self.debug(f"WARN: Quorum check on {node} returned error ({rc})")
+                logging.debug(f"WARN: Quorum check on {node} returned error ({rc})")
                 continue
 
             quorum = quorum[0].strip()
@@ -747,7 +704,7 @@ class ClusterManager(UserDict):
                 return True
             if quorum.find("0") != -1:
                 return False
-            self.debug(f"WARN: Unexpected quorum test result from {node}:{quorum}")
+            logging.debug(f"WARN: Unexpected quorum test result from {node}:{quorum}")
 
         return False
 
@@ -762,13 +719,13 @@ class ClusterManager(UserDict):
 
     def in_standby_mode(self, node):
         """Return whether or not the node is in Standby."""
-        (_, out) = self.rsh(node, self.templates["StandbyQueryCmd"] % node, verbose=1)
+        (_, out) = self.rsh.call(node, self.templates["StandbyQueryCmd"] % node, verbose=1)
 
         if not out:
             return False
 
         out = out[0].strip()
-        self.debug(f"Standby result: {out}")
+        logging.debug(f"Standby result: {out}")
         return out == "on"
 
     def set_standby_mode(self, node, status):
@@ -787,7 +744,7 @@ class ClusterManager(UserDict):
         else:
             cmd = self.templates["StandbyCmd"] % (node, "off")
 
-        (rc, _) = self.rsh(node, cmd)
+        (rc, _) = self.rsh.call(node, cmd)
         return rc == 0
 
     def add_dummy_rsc(self, node, rid):
@@ -804,13 +761,13 @@ class ClusterManager(UserDict):
                 <rsc_location id=\"location-{rid}-{node}\" node=\"{node}\" rsc=\"{rid}\" score=\"INFINITY\"/>
             </constraints>'"""
 
-        self.rsh(node, self.templates['CibAddXml'] % rsc_xml)
-        self.rsh(node, self.templates['CibAddXml'] % constraint_xml)
+        self.rsh.call(node, self.templates['CibAddXml'] % rsc_xml)
+        self.rsh.call(node, self.templates['CibAddXml'] % constraint_xml)
 
     def remove_dummy_rsc(self, node, rid):
         """Remove the previously added dummy resource given by rid on the given node."""
         constraint = f"\"//rsc_location[@rsc='{rid}']\""
         rsc = f"\"//primitive[@id='{rid}']\""
 
-        self.rsh(node, self.templates['CibDelXpath'] % constraint)
-        self.rsh(node, self.templates['CibDelXpath'] % rsc)
+        self.rsh.call(node, self.templates['CibDelXpath'] % constraint)
+        self.rsh.call(node, self.templates['CibDelXpath'] % rsc)

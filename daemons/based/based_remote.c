@@ -21,7 +21,7 @@
 #include <sys/socket.h>             // sockaddr{,_storage}, AF_INET, etc.
 #include <unistd.h>                 // close
 
-#include <glib.h>                   // gboolean, gpointer, g_source_remove, etc.
+#include <glib.h>                   // gboolean, g_source_remove, etc.
 #include <gnutls/gnutls.h>          // gnutls_bye, gnutls_deinit
 #include <libxml/tree.h>            // xmlNode
 #include <qb/qblog.h>               // QB_XS
@@ -48,8 +48,8 @@
 
 static pcmk__tls_t *tls = NULL;
 
-int remote_fd = 0;
-int remote_tls_fd = 0;
+static mainloop_io_t *tcp_listener = NULL;
+static mainloop_io_t *tls_listener = NULL;
 
 // @TODO This is rather short for someone to type their password
 #define REMOTE_AUTH_TIMEOUT 10000
@@ -70,7 +70,7 @@ int remote_tls_fd = 0;
  * \return \c G_SOURCE_REMOVE (to destroy the timeout)
  */
 static gboolean
-remote_auth_timeout_cb(gpointer data)
+remote_auth_timeout_cb(void *data)
 {
     pcmk__client_t *client = data;
 
@@ -397,7 +397,7 @@ cib_handle_remote_msg(pcmk__client_t *client, xmlNode *command)
 }
 
 static int
-cib_remote_msg(gpointer data)
+cib_remote_msg(void *data)
 {
     xmlNode *command = NULL;
     pcmk__client_t *client = data;
@@ -503,7 +503,7 @@ cib_remote_msg(gpointer data)
 }
 
 static void
-based_remote_client_destroy(gpointer user_data)
+based_remote_client_destroy(void *user_data)
 {
     pcmk__client_t *client = user_data;
     int csock = -1;
@@ -544,20 +544,18 @@ based_remote_client_destroy(gpointer user_data)
     pcmk__free_client(client);
 
     pcmk__trace("Freed the cib client");
-
-    if (cib_shutdown_flag) {
-        based_shutdown(0);
-    }
 }
 
 static int
-cib_remote_listen(gpointer data)
+cib_remote_listen(void *user_data)
 {
+    int ssock = GPOINTER_TO_INT(user_data);
+    const bool is_tls = (tls_listener != NULL) && (ssock == tls_listener->fd);
+
     int csock = -1;
     unsigned laddr;
     struct sockaddr_storage addr;
     char ipstr[INET6_ADDRSTRLEN];
-    int ssock = *(int *)data;
     int rc;
 
     pcmk__client_t *new_client = NULL;
@@ -588,18 +586,22 @@ cib_remote_listen(gpointer data)
         return 0;
     }
 
-    new_client = pcmk__new_unauth_client(NULL);
+    new_client = pcmk__new_unauth_client();
     new_client->remote = pcmk__assert_alloc(1, sizeof(pcmk__remote_t));
 
-    if (ssock == remote_tls_fd) {
+    if (is_tls) {
         pcmk__set_client_flags(new_client, pcmk__client_tls);
 
         /* create gnutls session for the server socket */
         new_client->remote->tls_session = pcmk__new_tls_session(tls, csock);
         if (new_client->remote->tls_session == NULL) {
+            pcmk__err("Dropping remote connection from %s because we failed to "
+                      "create a TLS session for it", ipstr);
+            pcmk__free_client(new_client);
             close(csock);
             return 0;
         }
+
     } else {
         pcmk__set_client_flags(new_client, pcmk__client_tcp);
         new_client->remote->tcp_socket = csock;
@@ -610,8 +612,7 @@ cib_remote_listen(gpointer data)
                                                           remote_auth_timeout_cb,
                                                           new_client);
     pcmk__info("%s connection from %s pending authentication for client %s",
-               ((ssock == remote_tls_fd)? "Encrypted" : "Clear-text"), ipstr,
-               new_client->id);
+               (is_tls? "Encrypted" : "Clear-text"), ipstr, new_client->id);
 
     new_client->remote->source =
         mainloop_add_fd("cib-remote-client", G_PRIORITY_DEFAULT, csock, new_client,
@@ -621,18 +622,19 @@ cib_remote_listen(gpointer data)
 }
 
 static void
-based_remote_listener_destroy(gpointer user_data)
+based_remote_listener_destroy(void *user_data)
 {
     pcmk__info("No longer listening for remote connections");
 }
 
-static int
+static mainloop_io_t *
 init_remote_listener(int port)
 {
     int rc;
-    int *ssock = NULL;
+    int ssock = -1;
     struct sockaddr_in saddr;
     int optval;
+    mainloop_io_t *listener = NULL;
 
     static struct mainloop_fd_callbacks remote_listen_fd_callbacks = {
         .dispatch = cib_remote_listen,
@@ -645,20 +647,18 @@ init_remote_listener(int port)
 #endif
 
     /* create server socket */
-    ssock = pcmk__assert_alloc(1, sizeof(int));
-    *ssock = socket(AF_INET, SOCK_STREAM, 0);
-    if (*ssock == -1) {
-        pcmk__err("Listener socket creation failed: %s", pcmk_rc_str(errno));
-        free(ssock);
-        return -1;
+    ssock = socket(AF_INET, SOCK_STREAM, 0);
+    if (ssock == -1) {
+        pcmk__err("Listener socket creation failed: %s", strerror(errno));
+        return NULL;
     }
 
     /* reuse address */
     optval = 1;
-    rc = setsockopt(*ssock, SOL_SOCKET, SO_REUSEADDR, &optval, sizeof(optval));
+    rc = setsockopt(ssock, SOL_SOCKET, SO_REUSEADDR, &optval, sizeof(optval));
     if (rc < 0) {
         pcmk__err("Local address reuse not allowed on listener socket: %s",
-                  pcmk_rc_str(errno));
+                  strerror(errno));
     }
 
     /* bind server socket */
@@ -666,23 +666,28 @@ init_remote_listener(int port)
     saddr.sin_family = AF_INET;
     saddr.sin_addr.s_addr = INADDR_ANY;
     saddr.sin_port = htons(port);
-    if (bind(*ssock, (struct sockaddr *)&saddr, sizeof(saddr)) == -1) {
-        pcmk__err("Cannot bind to listener socket: %s", pcmk_rc_str(errno));
-        close(*ssock);
-        free(ssock);
-        return -2;
+    if (bind(ssock, (struct sockaddr *)&saddr, sizeof(saddr)) == -1) {
+        pcmk__err("Cannot bind to listener socket: %s", strerror(errno));
+        close(ssock);
+        return NULL;
     }
-    if (listen(*ssock, 10) == -1) {
-        pcmk__err("Cannot listen on socket: %s", pcmk_rc_str(errno));
-        close(*ssock);
-        free(ssock);
-        return -3;
+    if (listen(ssock, 10) == -1) {
+        pcmk__err("Cannot listen on socket: %s", strerror(errno));
+        close(ssock);
+        return NULL;
     }
 
-    mainloop_add_fd("cib-remote", G_PRIORITY_DEFAULT, *ssock, ssock, &remote_listen_fd_callbacks);
-    pcmk__debug("Started listener on port %d", port);
+    listener = mainloop_add_fd("based-remote-listener", G_PRIORITY_DEFAULT,
+                               ssock, GINT_TO_POINTER(ssock),
+                               &remote_listen_fd_callbacks);
+    if (listener == NULL) {
+        pcmk__err("Cannot add pacemaker-based remote listener (port %d) to "
+                  "mainloop: %s", port, strerror(errno));
+        return NULL;
+    }
 
-    return *ssock;
+    pcmk__debug("Started pacemaker-based remote listener on port %d", port);
+    return listener;
 }
 
 /*!
@@ -697,7 +702,7 @@ based_remote_init(void)
     int rc = pcmk_rc_ok;
     bool have_psk = false;
 
-    port_s = pcmk__xe_get(the_cib, PCMK_XA_REMOTE_TLS_PORT);
+    port_s = pcmk__xe_get(based_cib, PCMK_XA_REMOTE_TLS_PORT);
 
     if ((pcmk__scan_port(port_s, &port) != pcmk_rc_ok) || (port <= 0)) {
         goto try_clear_port;
@@ -734,8 +739,6 @@ based_remote_init(void)
     if (rc != pcmk_rc_ok) {
         pcmk__err("Failed to initialize TLS: %s. Not starting TLS listener ",
                   "on port %d", pcmk_rc_str(rc), port);
-
-        remote_tls_fd = -1;
         goto try_clear_port;
     }
 
@@ -745,18 +748,68 @@ based_remote_init(void)
     }
 
     pcmk__notice("Starting TLS listener on port %d", port);
-    remote_tls_fd = init_remote_listener(port);
+    tls_listener = init_remote_listener(port);
 
 try_clear_port:
     /* Regardless of whether or not we successfully enabled remote-tls-port,
      * we also want to try to enable remote-clear-port as well.
      */
-    port_s = pcmk__xe_get(the_cib, PCMK_XA_REMOTE_CLEAR_PORT);
+    port_s = pcmk__xe_get(based_cib, PCMK_XA_REMOTE_CLEAR_PORT);
 
     if ((pcmk__scan_port(port_s, &port) == pcmk_rc_ok) && (port > 0)) {
         pcmk__warn("Starting clear-text listener on port %d. This is insecure "
                    "and will be removed in a future release. Use "
                    PCMK_XA_REMOTE_TLS_PORT " instead.", port);
-        remote_fd = init_remote_listener(port);
+        tcp_listener = init_remote_listener(port);
     }
+}
+
+/*!
+ * \internal
+ * \brief Stop remote listeners
+ *
+ * \note Remote clients are dropped in \c based_ipc_cleanup() rather than here,
+ *       because they're part of the IPC client table and must be dropped before
+ *       we call \c pcmk__client_cleanup().
+ */
+void
+based_remote_cleanup(void)
+{
+    g_clear_pointer(&tcp_listener, mainloop_del_fd);
+    g_clear_pointer(&tls_listener, mainloop_del_fd);
+}
+
+/*!
+ * \internal
+ * \brief Disconnect and free a CIB manager client if it is a remote client
+ *
+ * If \p value is a remote client, drop it by removing its source from the
+ * mainloop. It will be freed by \c based_remote_client_destroy() via
+ * \c remote_client_fd_callbacks.
+ *
+ * \param[in]     key        Ignored
+ * \param[in,out] value      CIB manager client (<tt>pcmk__client_t *</tt>)
+ * \param[in]     user_data  Ignored
+ */
+static void
+drop_client_if_remote(void *key, void *value, void *user_data)
+{
+    pcmk__client_t *client = value;
+
+    if (client->remote == NULL) {
+        return;
+    }
+
+    pcmk__notice("Disconnecting remote client %s", pcmk__client_name(client));
+    mainloop_del_fd(client->remote->source);
+}
+
+/*!
+ * \internal
+ * \brief Disconnect and free all remote CIB manager clients
+ */
+void
+based_drop_remote_clients(void)
+{
+    pcmk__foreach_ipc_client(drop_client_if_remote, NULL);
 }

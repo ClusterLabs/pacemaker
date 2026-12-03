@@ -73,7 +73,7 @@ static xmlNode *build_query_reply(const char *attr, const char *host)
             GHashTableIter iter;
 
             g_hash_table_iter_init(&iter, a->values);
-            while (g_hash_table_iter_next(&iter, NULL, (gpointer *) &v)) {
+            while (g_hash_table_iter_next(&iter, NULL, (void **) &v)) {
                 host_value = pcmk__xe_create(reply, PCMK_XE_NODE);
                 pcmk__xe_set(host_value, PCMK__XA_ATTR_HOST, v->nodename);
                 pcmk__xe_set(host_value, PCMK__XA_ATTR_VALUE, v->current);
@@ -114,7 +114,7 @@ attrd_client_clear_failure(pcmk__request_t *request)
             pattern = pcmk__assert_asprintf(ATTRD_RE_CLEAR_ONE, rsc);
 
         } else {
-            guint interval_ms = 0U;
+            unsigned int interval_ms = 0;
 
             pcmk_parse_interval_spec(interval_spec, &interval_ms);
             pattern = pcmk__assert_asprintf(ATTRD_RE_CLEAR_OP, rsc, op,
@@ -257,7 +257,7 @@ expand_regexes(xmlNode *xml, const char *attr, const char *value, const char *re
         }
 
         g_hash_table_iter_init(&aIter, attributes);
-        while (g_hash_table_iter_next(&aIter, (gpointer *) & attr, NULL)) {
+        while (g_hash_table_iter_next(&aIter, (void **) &attr, NULL)) {
             int status = regexec(&r_patt, attr, 0, NULL, 0);
 
             if (status == 0) {
@@ -484,7 +484,7 @@ attrd_client_update(pcmk__request_t *request)
  *
  * \param[in,out] c    New connection
  * \param[in]     uid  Client user id
- * \param[in]     gid  Client group id
+ * \param[in]     gid  Ignored
  *
  * \return pcmk_ok on success, -errno otherwise
  */
@@ -492,13 +492,13 @@ static int32_t
 attrd_ipc_accept(qb_ipcs_connection_t *c, uid_t uid, gid_t gid)
 {
     pcmk__trace("New client connection %p", c);
-    if (attrd_shutting_down()) {
+    if (attrd.shutting_down) {
         pcmk__info("Ignoring new connection from pid %d during shutdown",
                    pcmk__client_pid(c));
         return -ECONNREFUSED;
     }
 
-    if (pcmk__new_client(c, uid, gid) == NULL) {
+    if (pcmk__new_client(c, uid) == NULL) {
         return -ENOMEM;
     }
     return pcmk_ok;
@@ -639,10 +639,8 @@ static struct qb_ipcs_service_handlers ipc_callbacks = {
 void
 attrd_ipc_cleanup(void)
 {
-    if (ipcs != NULL) {
-        pcmk__drop_all_clients(ipcs);
-        g_clear_pointer(&ipcs, qb_ipcs_destroy);
-    }
+    pcmk__drop_all_clients(ipcs);
+    g_clear_pointer(&ipcs, qb_ipcs_destroy);
 
     pcmk__client_cleanup();
 }
@@ -651,8 +649,9 @@ attrd_ipc_cleanup(void)
  * \internal
  * \brief Set up attrd IPC communication
  */
-void
+bool
 attrd_ipc_init(void)
 {
     pcmk__serve_attrd_ipc(&ipcs, &ipc_callbacks);
+    return ipcs != NULL;
 }

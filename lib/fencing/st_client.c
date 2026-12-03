@@ -76,7 +76,7 @@ struct notify_blob_s {
 struct timer_rec_s {
     int call_id;
     int timeout;
-    guint ref;
+    unsigned int ref;
     stonith_t *stonith;
 };
 
@@ -89,8 +89,8 @@ static int stonith_send_command(stonith_t *stonith, const char *op,
                                 xmlNode *data, xmlNode **output_data,
                                 int call_options, int timeout);
 
-static void stonith_connection_destroy(gpointer user_data);
-static void stonith_send_notification(gpointer data, gpointer user_data);
+static void stonith_connection_destroy(void *user_data);
+static void stonith_send_notification(void *data, void *user_data);
 static int stonith_api_del_notification(stonith_t *stonith,
                                         const char *event);
 
@@ -176,71 +176,73 @@ get_namespace_from_agent(const char *agent)
     return st_namespace_invalid;
 }
 
-gboolean
-stonith__watchdog_fencing_enabled_for_node_api(stonith_t *st, const char *node)
+bool
+stonith__watchdog_fencing_enabled_for_node_api(stonith_t *stonith,
+                                               const char *node)
 {
-    gboolean rv = FALSE;
-    stonith_t *stonith_api = (st != NULL)? st : stonith__api_new();
+    int rc = pcmk_ok;
+    bool enabled = false;
     char *list = NULL;
+    GList *targets = NULL;
 
-    if(stonith_api) {
-        if (stonith_api->state == stonith_disconnected) {
-            int rc = stonith_api->cmds->connect(stonith_api, "stonith-api", NULL);
+    pcmk__assert((stonith != NULL) && (stonith->state != stonith_disconnected));
 
-            if (rc != pcmk_ok) {
-                pcmk__err("Failed connecting to Stonith-API for "
-                          "watchdog-fencing-query");
-            }
+    /* caveat!!!
+     * this might fail when the fencer is just updating the device-list
+     * probably something we should fix as well for other api-calls */
+    rc = stonith->cmds->list(stonith, st_opt_sync_call, STONITH_WATCHDOG_ID,
+                             &list, 0);
+
+    if ((rc != pcmk_ok) || (list == NULL)) {
+        /* due to the race described above it can happen that
+         * we drop in here - so as not to make remote nodes
+         * panic on that answer
+         */
+        if (rc == -ENODEV) {
+            pcmk__debug("Cluster does not have watchdog fencing device");
+
+        } else {
+            pcmk__warn("Could not check for watchdog fencing device: %s",
+                       pcmk_strerror(rc));
         }
 
-        if (stonith_api->state != stonith_disconnected) {
-            /* caveat!!!
-             * this might fail when the fencer is just updating the device-list
-             * probably something we should fix as well for other api-calls */
-            int rc = stonith_api->cmds->list(stonith_api, st_opt_sync_call, STONITH_WATCHDOG_ID, &list, 0);
-            if ((rc != pcmk_ok) || (list == NULL)) {
-                /* due to the race described above it can happen that
-                 * we drop in here - so as not to make remote nodes
-                 * panic on that answer
-                 */
-                if (rc == -ENODEV) {
-                    pcmk__notice("Cluster does not have watchdog fencing "
-                                 "device");
-                } else {
-                    pcmk__warn("Could not check for watchdog fencing device: %s",
-                               pcmk_strerror(rc));
-                }
-            } else if (list[0] == '\0') {
-                rv = TRUE;
-            } else {
-                GList *targets = stonith__parse_targets(list);
-                rv = pcmk__str_in_list(node, targets, pcmk__str_casei);
-                g_list_free_full(targets, free);
-            }
-            free(list);
-            if (!st) {
-                /* if we're provided the api we still might have done the
-                 * connection - but let's assume the caller won't bother
-                 */
-                stonith_api->cmds->disconnect(stonith_api);
-            }
-        }
-
-        if (!st) {
-            stonith__api_free(stonith_api);
-        }
-    } else {
-        pcmk__err("Stonith-API for watchdog-fencing-query couldn't be created");
+        goto done;
     }
-    pcmk__trace("Pacemaker assumes node %s %sto do watchdog-fencing", node,
-                (rv? "" : "not "));
-    return rv;
+
+    if (list[0] == '\0') {
+        enabled = true;
+        goto done;
+    }
+
+    targets = stonith__parse_targets(list);
+    enabled = pcmk__str_in_list(node, targets, pcmk__str_casei);
+
+done:
+    free(list);
+    g_list_free_full(targets, free);
+    return enabled;
 }
 
-gboolean
+bool
 stonith__watchdog_fencing_enabled_for_node(const char *node)
 {
-    return stonith__watchdog_fencing_enabled_for_node_api(NULL, node);
+    stonith_t *stonith = stonith__api_new();
+    int rc = pcmk_ok;
+    bool enabled = false;
+
+    rc = stonith->cmds->connect(stonith, "stonith-api", NULL);
+    if (rc != pcmk_ok) {
+        pcmk__err("Failed to connect to fencer API for watchdog query: %s",
+                  pcmk_strerror(rc));
+        goto done;
+    }
+
+    enabled = stonith__watchdog_fencing_enabled_for_node_api(stonith, node);
+
+done:
+    stonith->cmds->disconnect(stonith);
+    stonith__api_free(stonith);
+    return enabled;
 }
 
 /* when cycling through the list we don't want to delete items
@@ -248,10 +250,10 @@ stonith__watchdog_fencing_enabled_for_node(const char *node)
    loop over it to remove the marked items
  */
 static void
-foreach_notify_entry (stonith_private_t *private,
-                GFunc func,
-                gpointer user_data)
+foreach_notify_entry(stonith_private_t *private, GFunc func, void *user_data)
 {
+    pcmk__assert(func != NULL);
+
     private->notify_refcnt++;
     g_list_foreach(private->notify_list, func, user_data);
     private->notify_refcnt--;
@@ -276,7 +278,7 @@ foreach_notify_entry (stonith_private_t *private,
 }
 
 static void
-stonith_connection_destroy(gpointer user_data)
+stonith_connection_destroy(void *user_data)
 {
     stonith_t *stonith = user_data;
     stonith_private_t *native = NULL;
@@ -313,7 +315,7 @@ create_device_registration_xml(const char *id, enum stonith_namespace standard,
         standard = get_namespace_from_agent(agent);
     }
     if (standard == st_namespace_lha) {
-        hash2field((gpointer) "plugin", (gpointer) agent, args);
+        hash2field((void *) "plugin", (void *) agent, args);
         agent = "fence_legacy";
     }
 #endif
@@ -329,7 +331,7 @@ create_device_registration_xml(const char *id, enum stonith_namespace standard,
     }
 
     for (; params; params = params->next) {
-        hash2field((gpointer) params->key, (gpointer) params->value, args);
+        hash2field((void *) params->key, (void *) params->value, args);
     }
 
     return data;
@@ -746,11 +748,13 @@ stonith_api_history(stonith_t * stonith, int call_options, const char *node,
 
             pcmk__xe_get_ll(op, PCMK__XA_ST_DATE_NSEC, &completed_nsec);
 
-            // Coverity complains here if long is the same size as long long
-            // coverity[result_independent_of_operands:FALSE]
-            if ((completed_nsec >= LONG_MIN) && (completed_nsec <= LONG_MAX)) {
-                kvp->completed_nsec = (long) completed_nsec;
+#if (LLONG_MIN < LONG_MIN)
+            if ((completed_nsec < LONG_MIN) || (completed_nsec > LONG_MAX)) {
+                completed_nsec = 0;
             }
+#endif // (LLONG_MIN < LONG_MIN)
+
+            kvp->completed_nsec = completed_nsec;
 
             pcmk__xe_get_int(op, PCMK__XA_ST_STATE, &kvp->state);
             kvp->exit_reason = pcmk__xe_get_copy(op, PCMK_XA_EXIT_REASON);
@@ -796,8 +800,8 @@ stonith__history_free(stonith_history_t *head)
     }
 }
 
-static gint
-stonithlib_GCompareFunc(gconstpointer a, gconstpointer b)
+static int
+stonithlib_GCompareFunc(const void *a, const void *b)
 {
     int rc = 0;
     const stonith_notify_client_t *a_client = a;
@@ -853,7 +857,7 @@ stonith_create_op(int call_id, const char *token, const char *op, xmlNode * data
 }
 
 static void
-stonith_destroy_op_callback(gpointer data)
+stonith_destroy_op_callback(void *data)
 {
     stonith_callback_client_t *blob = data;
 
@@ -1010,7 +1014,7 @@ invoke_registered_callbacks(stonith_t *stonith, const xmlNode *msg, int call_id)
 }
 
 static gboolean
-stonith_async_timeout_handler(gpointer data)
+stonith_async_timeout_handler(void *data)
 {
     struct timer_rec_s *timer = data;
 
@@ -1018,10 +1022,10 @@ stonith_async_timeout_handler(gpointer data)
               timer->timeout);
     invoke_registered_callbacks(timer->stonith, NULL, timer->call_id);
 
-    /* Always return TRUE, never remove the handler
-     * We do that in stonith_del_callback()
+    /* Always return G_SOURCE_CONTINUE, never remove the handler.
+     * We do that in stonith_del_callback().
      */
-    return TRUE;
+    return G_SOURCE_CONTINUE;
 }
 
 static void
@@ -1069,7 +1073,7 @@ update_callback_timeout(int call_id, int timeout, stonith_t * st)
 }
 
 static int
-stonith_dispatch_internal(const char *buffer, ssize_t length, gpointer userdata)
+stonith_dispatch_internal(const char *buffer, ssize_t length, void *userdata)
 {
     const char *type = NULL;
     struct notify_blob_s blob;
@@ -1317,7 +1321,7 @@ stonith_api_add_notification(stonith_t * stonith, const char *event,
 }
 
 static void
-del_notify_entry(gpointer data, gpointer user_data)
+del_notify_entry(void *data, void *user_data)
 {
     stonith_notify_client_t *entry = data;
     stonith_t * stonith = user_data;
@@ -1531,7 +1535,7 @@ event_free(stonith_event_t * event)
 }
 
 static void
-stonith_send_notification(gpointer data, gpointer user_data)
+stonith_send_notification(void *data, void *user_data)
 {
     struct notify_blob_s *blob = user_data;
     stonith_notify_client_t *entry = data;
@@ -1558,14 +1562,14 @@ stonith_send_notification(gpointer data, gpointer user_data)
         return;
 
     } else if (!pcmk__str_eq(entry->event, event, pcmk__str_none)) {
-        pcmk__trace("Skipping callback - event mismatch %p/%s vs. %s", entry, entry->event, event);
+        pcmk__trace("Skipping callback - event mismatch %s vs. %s",
+                    entry->event, event);
         return;
     }
 
     st_event = xml_to_event(blob->xml);
 
-    pcmk__trace("Invoking callback for %p/%s event...", entry, event);
-    // coverity[null_field]
+    pcmk__trace("Invoking callback for %s event...", event);
     entry->notify(blob->stonith, st_event);
     pcmk__trace("Callback invoked...");
 
@@ -1786,7 +1790,7 @@ free_stonith_api(stonith_t *stonith)
 }
 
 static gboolean
-is_fencing_param(gpointer key, gpointer value, gpointer user_data)
+is_fencing_param(void *key, void *value, void *user_data)
 {
     return pcmk_stonith_param(key);
 }
@@ -1920,8 +1924,8 @@ stonith_api_validate(stonith_t *st, int call_options, const char *rsc_id,
  * \internal
  * \brief Create a new fencer API connection object
  *
- * \return Newly allocated fencer API connection object, or \c NULL on
- *         allocation failure
+ * \return Newly allocated fencer API connection object (guaranteed not to be
+ *         \c NULL)
  */
 stonith_t *
 stonith__api_new(void)
@@ -1929,63 +1933,50 @@ stonith__api_new(void)
     stonith_t *new_stonith = NULL;
     stonith_private_t *private = NULL;
 
-    new_stonith = calloc(1, sizeof(stonith_t));
-    if (new_stonith == NULL) {
-        return NULL;
-    }
-
-    private = calloc(1, sizeof(stonith_private_t));
-    if (private == NULL) {
-        free(new_stonith);
-        return NULL;
-    }
+    new_stonith = pcmk__assert_alloc(1, sizeof(stonith_t));
+    private = pcmk__assert_alloc(1, sizeof(stonith_private_t));
     new_stonith->st_private = private;
 
     private->stonith_op_callback_table = pcmk__intkey_table(stonith_destroy_op_callback);
     private->notify_list = NULL;
     private->notify_refcnt = 0;
-    private->notify_deletes = FALSE;
+    private->notify_deletes = false;
 
     new_stonith->call_id = 1;
     new_stonith->state = stonith_disconnected;
 
-    new_stonith->cmds = calloc(1, sizeof(stonith_api_operations_t));
-    if (new_stonith->cmds == NULL) {
-        free(new_stonith->st_private);
-        free(new_stonith);
-        return NULL;
-    }
+    new_stonith->cmds = pcmk__assert_alloc(1, sizeof(stonith_api_operations_t));
 
-    new_stonith->cmds->free       = free_stonith_api;
-    new_stonith->cmds->connect    = stonith_api_signon;
+    new_stonith->cmds->free = free_stonith_api;
+    new_stonith->cmds->connect = stonith_api_signon;
     new_stonith->cmds->disconnect = stonith_api_signoff;
 
-    new_stonith->cmds->list       = stonith_api_list;
-    new_stonith->cmds->monitor    = stonith_api_monitor;
-    new_stonith->cmds->status     = stonith_api_status;
-    new_stonith->cmds->fence      = stonith_api_fence;
+    new_stonith->cmds->list = stonith_api_list;
+    new_stonith->cmds->monitor = stonith_api_monitor;
+    new_stonith->cmds->status = stonith_api_status;
+    new_stonith->cmds->fence = stonith_api_fence;
     new_stonith->cmds->fence_with_delay = stonith_api_fence_with_delay;
-    new_stonith->cmds->confirm    = stonith_api_confirm;
-    new_stonith->cmds->history    = stonith_api_history;
+    new_stonith->cmds->confirm = stonith_api_confirm;
+    new_stonith->cmds->history = stonith_api_history;
 
-    new_stonith->cmds->list_agents  = stonith_api_device_list;
-    new_stonith->cmds->metadata     = stonith_api_device_metadata;
+    new_stonith->cmds->list_agents = stonith_api_device_list;
+    new_stonith->cmds->metadata = stonith_api_device_metadata;
 
-    new_stonith->cmds->query           = stonith_api_query;
-    new_stonith->cmds->remove_device   = stonith_api_remove_device;
+    new_stonith->cmds->query = stonith_api_query;
+    new_stonith->cmds->remove_device = stonith_api_remove_device;
     new_stonith->cmds->register_device = stonith_api_register_device;
 
-    new_stonith->cmds->remove_level          = stonith_api_remove_level;
-    new_stonith->cmds->remove_level_full     = stonith_api_remove_level_full;
-    new_stonith->cmds->register_level        = stonith_api_register_level;
-    new_stonith->cmds->register_level_full   = stonith_api_register_level_full;
+    new_stonith->cmds->remove_level = stonith_api_remove_level;
+    new_stonith->cmds->remove_level_full = stonith_api_remove_level_full;
+    new_stonith->cmds->register_level = stonith_api_register_level;
+    new_stonith->cmds->register_level_full = stonith_api_register_level_full;
 
-    new_stonith->cmds->remove_callback       = stonith_api_del_callback;
-    new_stonith->cmds->register_callback     = stonith_api_add_callback;
-    new_stonith->cmds->remove_notification   = stonith_api_del_notification;
+    new_stonith->cmds->remove_callback = stonith_api_del_callback;
+    new_stonith->cmds->register_callback = stonith_api_add_callback;
+    new_stonith->cmds->remove_notification = stonith_api_del_notification;
     new_stonith->cmds->register_notification = stonith_api_add_notification;
 
-    new_stonith->cmds->validate              = stonith_api_validate;
+    new_stonith->cmds->validate = stonith_api_validate;
 
     return new_stonith;
 }
@@ -2118,11 +2109,6 @@ stonith_api_kick(uint32_t nodeid, const char *uname, int timeout, bool off)
     const char *action = off? PCMK_ACTION_OFF : PCMK_ACTION_REBOOT;
 
     api_log_open();
-    if (st == NULL) {
-        api_log(LOG_ERR, "API initialization failed, could not kick (%s) node %u/%s",
-                action, nodeid, uname);
-        return -EPROTO;
-    }
 
     rc = st->cmds->connect(st, "stonith-api", NULL);
     if (rc != pcmk_ok) {
@@ -2159,12 +2145,6 @@ stonith_api_time(uint32_t nodeid, const char *uname, bool in_progress)
     time_t when = 0;
     stonith_t *st = stonith__api_new();
     stonith_history_t *history = NULL, *hp = NULL;
-
-    if (st == NULL) {
-        api_log(LOG_ERR, "Could not retrieve fence history for %u/%s: "
-                "API initialization failed", nodeid, uname);
-        return when;
-    }
 
     rc = st->cmds->connect(st, "stonith-api", NULL);
     if (rc != pcmk_ok) {
@@ -2237,10 +2217,6 @@ stonith__agent_exists(const char *name)
     }
 
     stonith_api = stonith__api_new();
-    if (stonith_api == NULL) {
-        pcmk__err("Could not list fence agents: API memory allocation failed");
-        return false;
-    }
 
     // The list_agents method ignores its timeout argument
     stonith_api->cmds->list_agents(stonith_api, st_opt_sync_call, NULL, &agents,
@@ -2887,7 +2863,7 @@ stonith_api_delete(stonith_t *stonith)
 }
 
 static void
-stonith_dump_pending_op(gpointer key, gpointer value, gpointer user_data)
+stonith_dump_pending_op(void *key, void *value, void *user_data)
 {
     int call = GPOINTER_TO_INT(key);
     stonith_callback_client_t *blob = value;

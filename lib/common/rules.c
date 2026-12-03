@@ -9,14 +9,15 @@
 
 #include <crm_internal.h>
 
-#include <stdio.h>                          // NULL, size_t
-#include <stdbool.h>                        // bool
-#include <ctype.h>                          // isdigit()
-#include <regex.h>                          // regmatch_t
-#include <stdint.h>                         // uint32_t
-#include <inttypes.h>                       // PRIu32
-#include <glib.h>                           // gboolean, FALSE
-#include <libxml/tree.h>                    // xmlNode
+#include <stdio.h>                      // NULL, size_t
+#include <stdbool.h>                    // bool
+#include <ctype.h>                      // isdigit()
+#include <regex.h>                      // regmatch_t
+#include <stdint.h>                     // uint32_t
+#include <inttypes.h>                   // PRIu32
+
+#include <glib.h>                       // g_*, FALSE, GHashTable, G_N_ELEMENTS
+#include <libxml/tree.h>                // xmlNode
 
 #include <crm/common/scheduler.h>
 
@@ -184,21 +185,21 @@ pcmk__evaluate_date_spec(const xmlNode *date_spec, const crm_time_t *now)
     }
 
     // Year, month, day
-    crm_time_get_gregorian(now, &(ranges[0].value), &(ranges[1].value),
-                           &(ranges[2].value));
+    pcmk__time_get_ymd(now, &ranges[0].value, &ranges[1].value,
+                       &ranges[2].value);
 
     // Hour, minute, second
-    crm_time_get_timeofday(now, &(ranges[3].value), &(ranges[4].value),
-                           &(ranges[5].value));
+    pcmk__time_get_timeofday(now, &ranges[3].value, &ranges[4].value,
+                             &ranges[5].value);
 
-    // Year (redundant) and day of year
-    crm_time_get_ordinal(now, &(ranges[0].value), &(ranges[6].value));
+    // Day of year
+    ranges[6].value = now->days;
 
     // Week year, week of week year, day of week
-    pcmk__time_get_ywd(now, &(ranges[7].value), &(ranges[8].value),
-                       &(ranges[9].value));
+    pcmk__time_get_ywd(now, &ranges[7].value, &ranges[8].value,
+                       &ranges[9].value);
 
-    for (int i = 0; i < PCMK__NELEM(ranges); ++i) {
+    for (int i = 0; i < G_N_ELEMENTS(ranges); ++i) {
         int rc = check_range(date_spec, parent_id, ranges[i].attr,
                              ranges[i].value);
 
@@ -220,7 +221,7 @@ pcmk__evaluate_date_spec(const xmlNode *date_spec, const crm_time_t *now)
                              parent_id, id,                                 \
                              pcmk__time_component_attr(component),          \
                              pcmk_rc_str(rc));                              \
-            g_clear_pointer(end, crm_time_free);                            \
+            g_clear_pointer(end, free);                                     \
             return rc;                                                      \
         }                                                                   \
     } while (0)
@@ -235,7 +236,7 @@ pcmk__evaluate_date_spec(const xmlNode *date_spec, const crm_time_t *now)
  *                       initially)
  *
  * \return Standard Pacemaker return code
- * \note The caller is responsible for freeing \p *end using crm_time_free().
+ * \note The caller is responsible for freeing \p *end using \c free().
  */
 int
 pcmk__unpack_duration(const xmlNode *duration, const crm_time_t *start,
@@ -258,7 +259,7 @@ pcmk__unpack_duration(const xmlNode *duration, const crm_time_t *start,
         return pcmk_rc_unpack_error;
     }
 
-    *end = pcmk_copy_time(start);
+    *end = pcmk__time_copy(start);
 
     ADD_COMPONENT(pcmk__time_years);
     ADD_COMPONENT(pcmk__time_months);
@@ -302,7 +303,7 @@ evaluate_in_range(const xmlNode *date_expression, const char *id,
                               &end) != pcmk_rc_ok) {
         pcmk__config_err("Treating " PCMK_XE_DATE_EXPRESSION " %s as not "
                          "passing because " PCMK_XA_END " is invalid", id);
-        crm_time_free(start);
+        free(start);
         return pcmk_rc_unpack_error;
     }
 
@@ -326,35 +327,35 @@ evaluate_in_range(const xmlNode *date_expression, const char *id,
                 pcmk__config_err("Treating " PCMK_XE_DATE_EXPRESSION
                                  " %s as not passing because duration "
                                  "is invalid", id);
-                crm_time_free(start);
+                free(start);
                 return rc;
             }
         }
     }
 
-    if ((start != NULL) && (crm_time_compare(now, start) < 0)) {
+    if ((start != NULL) && (pcmk__time_compare(now, start) < 0)) {
         pcmk__set_time_if_earlier(next_change, start);
-        crm_time_free(start);
-        crm_time_free(end);
+        free(start);
+        free(end);
         return pcmk_rc_before_range;
     }
 
     if (end != NULL) {
-        if (crm_time_compare(now, end) > 0) {
-            crm_time_free(start);
-            crm_time_free(end);
+        if (pcmk__time_compare(now, end) > 0) {
+            free(start);
+            free(end);
             return pcmk_rc_after_range;
         }
 
         // Evaluation doesn't change until second after end
         if (next_change != NULL) {
-            crm_time_add_seconds(end, 1);
+            pcmk__time_add_seconds(end, 1);
             pcmk__set_time_if_earlier(next_change, end);
         }
     }
 
-    crm_time_free(start);
-    crm_time_free(end);
+    free(start);
+    free(end);
     return pcmk_rc_within_range;
 }
 
@@ -392,15 +393,15 @@ evaluate_gt(const xmlNode *date_expression, const char *id,
         return pcmk_rc_unpack_error;
     }
 
-    if (crm_time_compare(now, start) > 0) {
-        crm_time_free(start);
+    if (pcmk__time_compare(now, start) > 0) {
+        free(start);
         return pcmk_rc_within_range;
     }
 
     // Evaluation doesn't change until second after start time
-    crm_time_add_seconds(start, 1);
+    pcmk__time_add_seconds(start, 1);
     pcmk__set_time_if_earlier(next_change, start);
-    crm_time_free(start);
+    free(start);
     return pcmk_rc_before_range;
 }
 
@@ -437,13 +438,13 @@ evaluate_lt(const xmlNode *date_expression, const char *id,
         return pcmk_rc_unpack_error;
     }
 
-    if (crm_time_compare(now, end) < 0) {
+    if (pcmk__time_compare(now, end) < 0) {
         pcmk__set_time_if_earlier(next_change, end);
-        crm_time_free(end);
+        free(end);
         return pcmk_rc_within_range;
     }
 
-    crm_time_free(end);
+    free(end);
     return pcmk_rc_after_range;
 }
 
@@ -1181,7 +1182,7 @@ pcmk__evaluate_op_expression(const xmlNode *op_expression,
     const char *id = NULL;
     const char *name = NULL;
     const char *interval_s = NULL;
-    guint interval_ms = 0U;
+    unsigned int interval_ms = 0;
 
     if ((op_expression == NULL) || (rule_input == NULL)) {
         return EINVAL;

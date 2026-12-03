@@ -57,13 +57,8 @@
     pcmk__ipc_send_ack((client), (id), (flags), ATTRD_PROTOCOL_VERSION, \
                        CRM_EX_INDETERMINATE)
 
-void attrd_init_mainloop(void);
-void attrd_run_mainloop(void);
-
 void attrd_free_waitlist(void);
-bool attrd_shutting_down(void);
-void attrd_shutdown(int nsig);
-void attrd_ipc_init(void);
+bool attrd_ipc_init(void);
 void attrd_ipc_cleanup(void);
 
 int attrd_cib_connect(int max_retry);
@@ -89,10 +84,9 @@ int attrd_expand_value(const char *value, const char *old_value);
 #define ATTRD_RE_CLEAR_OP ATTRD_RE_CLEAR_ALL "%s#%s_%u$"
 
 int attrd_failure_regex(regex_t *regex, const char *rsc, const char *op,
-                        guint interval_ms);
+                        unsigned int interval_ms);
 
 extern cib_t *the_cib;
-extern crm_exit_t attrd_exit_status;
 
 /* Alerts */
 
@@ -100,7 +94,7 @@ extern lrmd_t *the_lrmd;
 extern crm_trigger_t *attrd_config_read;
 
 void attrd_lrmd_disconnect(void);
-gboolean attrd_read_options(gpointer user_data);
+gboolean attrd_read_options(void *user_data);
 int attrd_send_attribute_alert(const char *node, const char *node_xml_id,
                                const char *attr, const char *value);
 
@@ -140,7 +134,7 @@ typedef struct {
     int timeout_ms; // How long to wait for more changes before writing
     uint32_t flags; // Group of enum attrd_attr_flags
     GHashTable *values;         // Key: node name, value: attribute_value_t
-    mainloop_timer_t *timer;    // Timer to use for timeout_ms
+    pcmk__main_loop_timer_t *timer; // Timer to use for timeout_ms
 } attribute_t;
 
 #define attrd_set_attr_flags(attr, flags_to_set) do {               \
@@ -187,6 +181,7 @@ typedef struct {
 extern pcmk_cluster_t *attrd_cluster;
 extern GHashTable *attributes;
 extern GHashTable *peer_protocol_vers;
+extern pcmk__daemon_t attrd;
 
 #define CIB_OP_TIMEOUT_S 120
 
@@ -216,8 +211,8 @@ gboolean attrd_send_message(const pcmk__node_status_t *node, xmlNode *data,
 xmlNode *attrd_add_value_xml(xmlNode *parent, const attribute_t *a,
                              const attribute_value_t *v, bool force_write);
 void attrd_clear_value_seen(void);
-void attrd_free_attribute(gpointer data);
-void attrd_free_attribute_value(gpointer data);
+void attrd_free_attribute(void *data);
+void attrd_free_attribute_value(void *data);
 attribute_t *attrd_populate_attribute(xmlNode *xml, const char *attr);
 char *attrd_set_id(const attribute_t *attr, const char *node_state_id);
 char *attrd_nvpair_id(const attribute_t *attr, const char *node_state_id);
@@ -235,7 +230,8 @@ extern int minimum_protocol_version;
 void attrd_remove_peer_protocol_ver(const char *host);
 void attrd_update_minimum_protocol_ver(const char *host, const char *value);
 
-mainloop_timer_t *attrd_add_timer(const char *id, int timeout_ms, attribute_t *attr);
+pcmk__main_loop_timer_t *attrd_add_timer(const char *id, int timeout_ms,
+                                         attribute_t *attr);
 
 void attrd_unregister_handlers(void);
 void attrd_handle_request(pcmk__request_t *request);
@@ -258,8 +254,6 @@ void attrd_handle_confirmation(int callid, const char *host);
 void attrd_remove_client_from_waitlist(pcmk__client_t *client);
 const char *attrd_request_sync_point(xmlNode *xml);
 bool attrd_request_has_sync_point(xmlNode *xml);
-
-extern gboolean stand_alone;
 
 // Node utilities (from attrd_nodes.c)
 const char *attrd_get_node_xml_id(const char *node_name);

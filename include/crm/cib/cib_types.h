@@ -53,6 +53,8 @@ enum cib_conn_type {
     cib_query,
 
     cib_no_connection,
+
+    //! \deprecated Use \c cib_command instead
     cib_command_nonblocking,
 };
 
@@ -155,7 +157,7 @@ typedef struct cib_api_operations_s {
                                                   xmlNode *msg));
     // NOTE: sbd (as of at least 1.5.2) uses this
     int (*set_connection_dnotify) (cib_t *cib,
-                                   void (*dnotify) (gpointer user_data));
+                                   void (*dnotify)(void *user_data));
 
     // NOTE: sbd (as of at least 1.5.2) uses this
     //! \deprecated This method will be removed and should not be used
@@ -170,7 +172,9 @@ typedef struct cib_api_operations_s {
     int (*query_from) (cib_t *cib, const char *host, const char *section,
                        xmlNode **output_data, int call_options);
 
+    //! \deprecated Do not use
     int (*sync) (cib_t *cib, const char *section, int call_options);
+
     int (*sync_from) (cib_t *cib, const char *host, const char *section,
                       int call_options);
     int (*upgrade) (cib_t *cib, int call_options);

@@ -12,9 +12,10 @@
 #include <stdio.h>
 #include <stdbool.h>
 #include <errno.h>
-#include <glib.h>
 #include <regex.h>
 #include <sys/types.h>
+
+#include <glib.h>                   // g_*, CLAMP, G*
 
 #include <crm/crm.h>
 #include <crm/common/mainloop.h>
@@ -24,82 +25,10 @@
 
 cib_t *the_cib = NULL;
 
-static bool shutting_down = false;
-static GMainLoop *mloop = NULL;
-
 /* A hash table storing information on the protocol version of each peer attrd.
  * The key is the peer's uname, and the value is the protocol version number.
  */
 GHashTable *peer_protocol_vers = NULL;
-
-/*!
- * \internal
- * \brief Check whether local attribute manager is shutting down
- *
- * \return \c true if local attribute manager has begun shutdown sequence,
- *         otherwise \c false
- */
-bool
-attrd_shutting_down(void)
-{
-    return shutting_down;
-}
-
-/*!
- * \internal
- * \brief  Exit (using mainloop or not, as appropriate)
- *
- * \param[in] nsig  Ignored
- */
-void
-attrd_shutdown(int nsig)
-{
-    // Tell various functions not to do anthing
-    shutting_down = true;
-
-    // Don't respond to signals while shutting down
-    mainloop_destroy_signal(SIGTERM);
-    mainloop_destroy_signal(SIGCHLD);
-    mainloop_destroy_signal(SIGPIPE);
-    mainloop_destroy_signal(SIGUSR1);
-    mainloop_destroy_signal(SIGUSR2);
-    mainloop_destroy_signal(SIGTRAP);
-
-    attrd_free_waitlist();
-    attrd_free_confirmations();
-
-    g_clear_pointer(&peer_protocol_vers, g_hash_table_destroy);
-
-    if ((mloop == NULL) || !g_main_loop_is_running(mloop)) {
-        /* If there's no main loop active, just exit. This should be possible
-         * only if we get SIGTERM in brief windows at start-up and shutdown.
-         */
-        crm_exit(CRM_EX_OK);
-    } else {
-        g_main_loop_quit(mloop);
-        g_main_loop_unref(mloop);
-    }
-}
-
-/*!
- * \internal
- * \brief Create a main loop for attrd
- */
-void
-attrd_init_mainloop(void)
-{
-    mloop = g_main_loop_new(NULL, FALSE);
-}
-
-/*!
- * \internal
- * \brief Run attrd main loop
- */
-void
-attrd_run_mainloop(void)
-{
-    g_main_loop_run(mloop);
-}
 
 /* strlen("value") */
 #define plus_plus_len (5)
@@ -147,10 +76,8 @@ attrd_expand_value(const char *value, const char *old_value)
         increment = 0; // Invalid increment
     }
 
-    if (increment < 0) {
-        return QB_MAX(score + increment, -PCMK_SCORE_INFINITY);
-    }
-    return QB_MIN(score + increment, PCMK_SCORE_INFINITY);
+    score += increment;
+    return CLAMP(score, -PCMK_SCORE_INFINITY, PCMK_SCORE_INFINITY);
 }
 
 /*!
@@ -168,7 +95,7 @@ attrd_expand_value(const char *value, const char *old_value)
  */
 int
 attrd_failure_regex(regex_t *regex, const char *rsc, const char *op,
-                    guint interval_ms)
+                    unsigned int interval_ms)
 {
     char *pattern = NULL;
     int rc;
@@ -193,7 +120,7 @@ attrd_failure_regex(regex_t *regex, const char *rsc, const char *op,
 }
 
 void
-attrd_free_attribute_value(gpointer data)
+attrd_free_attribute_value(void *data)
 {
     attribute_value_t *v = data;
 
@@ -204,7 +131,7 @@ attrd_free_attribute_value(gpointer data)
 }
 
 void
-attrd_free_attribute(gpointer data)
+attrd_free_attribute(void *data)
 {
     attribute_t *a = data;
     if(a) {
@@ -213,7 +140,7 @@ attrd_free_attribute(gpointer data)
         free(a->set_type);
         free(a->user);
 
-        mainloop_timer_del(a->timer);
+        pcmk__main_loop_timer_free(a->timer);
         g_hash_table_destroy(a->values);
 
         free(a);

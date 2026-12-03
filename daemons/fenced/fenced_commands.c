@@ -23,6 +23,7 @@
 #include <fcntl.h>
 #include <ctype.h>
 
+#include <glib.h>                       // g_*, G*, MIN
 #include <libxml/tree.h>                // xmlNode
 #include <libxml/xpath.h>               // xmlXPathObject, etc.
 
@@ -69,7 +70,6 @@ struct device_search_s {
     uint32_t support_action_only;
 };
 
-static gboolean stonith_device_dispatch(gpointer user_data);
 static void st_child_done(int pid, const pcmk__action_result_t *result,
                           void *user_data);
 
@@ -151,8 +151,10 @@ fenced_has_watchdog_device(void)
  * \param[in,out] user_data  User data
  */
 void
-fenced_foreach_device(GHFunc fn, gpointer user_data)
+fenced_foreach_device(GHFunc fn, void *user_data)
 {
+    pcmk__assert(fn != NULL);
+
     if (device_table == NULL) {
         return;
     }
@@ -170,6 +172,8 @@ fenced_foreach_device(GHFunc fn, gpointer user_data)
 void
 fenced_foreach_device_remove(GHRFunc fn)
 {
+    pcmk__assert(fn != NULL);
+
     if (device_table == NULL) {
         return;
     }
@@ -189,7 +193,7 @@ static int
 get_action_delay_max(const fenced_device_t *device, const char *action)
 {
     const char *value = NULL;
-    guint delay_max = 0U;
+    unsigned int delay_max = 0;
 
     if (!pcmk__is_fencing_action(action)) {
         return 0;
@@ -298,7 +302,7 @@ get_action_delay_base(const fenced_device_t *device, const char *action,
     const char *param = NULL;
     gchar *stripped = NULL;
     gchar *delay_base_s = NULL;
-    guint delay_base = 0U;
+    unsigned int delay_base = 0;
 
     if (!pcmk__is_fencing_action(action)) {
         return 0;
@@ -397,10 +401,10 @@ get_action_timeout(const fenced_device_t *device, const char *action,
         return default_timeout;
     }
 
-    timeout_ms = QB_MIN(timeout_ms, UINT_MAX);
-    timeout_sec = pcmk__timeout_ms2s((guint) timeout_ms);
+    timeout_ms = MIN(timeout_ms, UINT_MAX);
+    timeout_sec = pcmk__timeout_ms2s((unsigned int) timeout_ms);
 
-    return QB_MIN(timeout_sec, INT_MAX);
+    return MIN(timeout_sec, INT_MAX);
 }
 
 /*!
@@ -537,12 +541,12 @@ create_async_command(xmlNode *msg)
         return NULL;
     }
 
-    pcmk__xe_get_int(msg, PCMK__XA_ST_CALLID, &(cmd->id));
-    pcmk__xe_get_int(msg, PCMK__XA_ST_DELAY, &(cmd->start_delay));
-    pcmk__xe_get_int(msg, PCMK__XA_ST_TIMEOUT, &(cmd->default_timeout));
+    pcmk__xe_get_int(msg, PCMK__XA_ST_CALLID, &cmd->id);
+    pcmk__xe_get_int(msg, PCMK__XA_ST_DELAY, &cmd->start_delay);
+    pcmk__xe_get_int(msg, PCMK__XA_ST_TIMEOUT, &cmd->default_timeout);
     cmd->timeout = cmd->default_timeout;
 
-    rc = pcmk__xe_get_flags(msg, PCMK__XA_ST_CALLOPT, &(cmd->options),
+    rc = pcmk__xe_get_flags(msg, PCMK__XA_ST_CALLOPT, &cmd->options,
                             st_opt_none);
     if (rc != pcmk_rc_ok) {
         pcmk__warn("Couldn't parse options from request: %s", pcmk_rc_str(rc));
@@ -622,10 +626,14 @@ fork_cb(int pid, void *user_data)
 }
 
 static int
-get_agent_metadata_cb(gpointer data) {
+get_agent_metadata_cb(void *data)
+{
     fenced_device_t *device = data;
-    guint period_ms;
-    int rc = get_agent_metadata(device->agent, &device->agent_metadata);
+    int rc = pcmk_rc_ok;
+
+    pcmk__assert(device->timer != NULL);
+
+    rc = get_agent_metadata(device->agent, &device->agent_metadata);
 
     if (rc == pcmk_rc_ok) {
         if (device->agent_metadata != NULL) {
@@ -638,11 +646,14 @@ get_agent_metadata_cb(gpointer data) {
     }
 
     if (rc == EAGAIN) {
-        period_ms = pcmk__mainloop_timer_get_period(device->timer);
-        if (period_ms < 160 * 1000) {
-            mainloop_timer_set_period(device->timer, 2 * period_ms);
+        if (device->timer->interval_ms < (160 * 1000)) {
+            device->timer->interval_ms *= 2;
         }
 
+        /* @FIXME Does the updated interval even take effect? G_SOURCE_CONTINUE
+         * tells main_loop_timer_cb() to keep the existing GSource. It seems as
+         * if that GSource would still use the old interval.
+         */
         return G_SOURCE_CONTINUE;
     }
 
@@ -789,13 +800,13 @@ done:
 }
 
 static gboolean
-stonith_device_dispatch(gpointer user_data)
+stonith_device_dispatch(void *user_data)
 {
     return stonith_device_execute(user_data);
 }
 
 static gboolean
-start_delay_helper(gpointer data)
+start_delay_helper(void *data)
 {
     async_command_t *cmd = data;
     fenced_device_t *device = cmd_device(cmd);
@@ -805,7 +816,7 @@ start_delay_helper(gpointer data)
         mainloop_set_trigger(device->work);
     }
 
-    return FALSE;
+    return G_SOURCE_REMOVE;
 }
 
 static void
@@ -884,7 +895,7 @@ schedule_stonith_command(async_command_t *cmd, fenced_device_t *device)
 }
 
 static void
-free_device(gpointer data)
+free_device(void *data)
 {
     fenced_device_t *device = data;
 
@@ -903,10 +914,7 @@ free_device(gpointer data)
 
     g_list_free_full(device->targets, free);
 
-    if (device->timer != NULL) {
-        mainloop_timer_stop(device->timer);
-        mainloop_timer_del(device->timer);
-    }
+    pcmk__main_loop_timer_free(device->timer);
 
     mainloop_destroy_trigger(device->work);
 
@@ -1027,12 +1035,6 @@ get_agent_metadata(const char *agent, xmlNode ** metadata)
     }
 
     st = stonith__api_new();
-
-    if (st == NULL) {
-        pcmk__warn("Could not get agent meta-data: API memory allocation "
-                   "failed");
-        return EAGAIN;
-    }
 
     rc = st->cmds->metadata(st, st_opt_sync_call, agent, NULL, &buffer, 10);
     stonith__api_free(st);
@@ -1174,7 +1176,7 @@ build_device_from_xml(const xmlNode *dev)
     }
 
     value = g_hash_table_lookup(device->params, PCMK_FENCING_HOST_MAP);
-    device->aliases = build_port_aliases(value, &(device->targets));
+    device->aliases = build_port_aliases(value, &device->targets);
 
     value = target_list_type(device);
     if (!pcmk__str_eq(value, PCMK_VALUE_STATIC_LIST, pcmk__str_casei)
@@ -1194,13 +1196,14 @@ build_device_from_xml(const xmlNode *dev)
 
     } else if (rc == EAGAIN) {
         if (device->timer == NULL) {
-            device->timer = mainloop_timer_add("get_agent_metadata", 10 * 1000,
-                                               TRUE, get_agent_metadata_cb,
-                                               device);
+            device->timer = pcmk__main_loop_timer_new("get_agent_metadata",
+                                                      (10 * 1000),
+                                                      get_agent_metadata_cb,
+                                                      device);
         }
 
-        if (!mainloop_timer_running(device->timer)) {
-            mainloop_timer_start(device->timer);
+        if (!pcmk__main_loop_timer_running(device->timer)) {
+            pcmk__main_loop_timer_start(device->timer);
         }
     }
 
@@ -1521,7 +1524,7 @@ fenced_device_register(const xmlNode *dev, bool from_cib)
 
     dup = device_has_duplicate(device);
     if (dup != NULL) {
-        guint ndevices = g_hash_table_size(device_table);
+        unsigned int ndevices = g_hash_table_size(device_table);
 
         pcmk__debug("Device '%s' already in device list (%d active device%s)",
                     device->id, ndevices, pcmk__plural_s(ndevices));
@@ -1530,7 +1533,7 @@ fenced_device_register(const xmlNode *dev, bool from_cib)
         fenced_device_clear_flags(device, fenced_df_dirty);
 
     } else {
-        guint ndevices = 0;
+        unsigned int ndevices = 0;
         fenced_device_t *old = g_hash_table_lookup(device_table, device->id);
 
         if (from_cib && (old != NULL)
@@ -1573,7 +1576,7 @@ void
 stonith_device_remove(const char *id, bool from_cib)
 {
     fenced_device_t *device = g_hash_table_lookup(device_table, id);
-    guint ndevices = 0;
+    unsigned int ndevices = 0;
 
     if (device == NULL) {
         ndevices = g_hash_table_size(device_table);
@@ -1634,7 +1637,7 @@ count_active_levels(const stonith_topology_t *tp)
 }
 
 static void
-free_topology_entry(gpointer data)
+free_topology_entry(void *data)
 {
     stonith_topology_t *tp = data;
 
@@ -1924,13 +1927,13 @@ fenced_unregister_level(xmlNode *msg, pcmk__action_result_t *result)
 
     tp = g_hash_table_lookup(topology, target);
     if (tp == NULL) {
-        guint nentries = g_hash_table_size(topology);
+        unsigned int nentries = g_hash_table_size(topology);
 
         pcmk__info("No fencing topology found for %s (%d active %s)", target,
                    nentries, pcmk__plural_alt(nentries, "entry", "entries"));
 
     } else if (id == 0 && g_hash_table_remove(topology, target)) {
-        guint nentries = g_hash_table_size(topology);
+        unsigned int nentries = g_hash_table_size(topology);
 
         pcmk__info("Removed all fencing topology entries related to %s (%d "
                    "active %s remaining)",
@@ -1938,7 +1941,7 @@ fenced_unregister_level(xmlNode *msg, pcmk__action_result_t *result)
                    pcmk__plural_alt(nentries, "entry", "entries"));
 
     } else if (tp->levels[id] != NULL) {
-        guint nlevels;
+        unsigned int nlevels;
 
         g_list_free_full(tp->levels[id], free);
         tp->levels[id] = NULL;
@@ -1951,40 +1954,6 @@ fenced_unregister_level(xmlNode *msg, pcmk__action_result_t *result)
 
     free(target);
     pcmk__set_result(result, CRM_EX_OK, PCMK_EXEC_DONE, NULL);
-}
-
-static char *
-list_to_string(GList *list, const char *delim, gboolean terminate_with_delim)
-{
-    int max = g_list_length(list);
-    size_t delim_len = delim?strlen(delim):0;
-    size_t alloc_size = 1 + (max?((max-1+(terminate_with_delim?1:0))*delim_len):0);
-    char *rv;
-
-    char *pos = NULL;
-    const char *lead_delim = "";
-
-    for (const GList *iter = list; iter != NULL; iter = iter->next) {
-        const char *value = (const char *) iter->data;
-
-        alloc_size += strlen(value);
-    }
-
-    rv = pcmk__assert_alloc(alloc_size, sizeof(char));
-    pos = rv;
-
-    for (const GList *iter = list; iter != NULL; iter = iter->next) {
-        const char *value = (const char *) iter->data;
-
-        pos = &pos[sprintf(pos, "%s%s", lead_delim, value)];
-        lead_delim = delim;
-    }
-
-    if ((max != 0) && terminate_with_delim) {
-        sprintf(pos, "%s", delim);
-    }
-
-    return rv;
 }
 
 /*!
@@ -2029,16 +1998,25 @@ execute_agent_action(xmlNode *msg, pcmk__action_result_t *result)
             pcmk__set_result(result, CRM_EX_ERROR, PCMK_EXEC_NO_FENCE_DEVICE,
                              "Watchdog fence device not configured");
             return;
+        }
 
-        } else if (pcmk__str_eq(action, PCMK_ACTION_LIST, pcmk__str_none)) {
+        if (pcmk__str_eq(action, PCMK_ACTION_LIST, pcmk__str_none)) {
+            GString *buf = g_string_sized_new(64);
+
+            for (const GList *iter = stonith_watchdog_targets; iter != NULL;
+                 iter = iter->next) {
+
+                g_string_append(buf, iter->data);
+                g_string_append_c(buf, '\n');
+            }
+
             pcmk__set_result(result, CRM_EX_OK, PCMK_EXEC_DONE, NULL);
-            pcmk__set_result_output(result,
-                                    list_to_string(stonith_watchdog_targets,
-                                                   "\n", TRUE),
-                                    NULL);
+            result->action_stdout = pcmk__str_copy(buf->str);
+            g_string_free(buf, TRUE);
             return;
+        }
 
-        } else if (pcmk__str_eq(action, PCMK_ACTION_MONITOR, pcmk__str_none)) {
+        if (pcmk__str_eq(action, PCMK_ACTION_MONITOR, pcmk__str_none)) {
             pcmk__set_result(result, CRM_EX_OK, PCMK_EXEC_DONE, NULL);
             return;
         }
@@ -2052,9 +2030,11 @@ execute_agent_action(xmlNode *msg, pcmk__action_result_t *result)
         pcmk__format_result(result, CRM_EX_ERROR, PCMK_EXEC_NO_FENCE_DEVICE,
                             "'%s' not found", id);
         return;
+    }
 
-    } else if (!pcmk__is_set(device->flags, fenced_df_api_registered)
-               && (strcmp(action, PCMK_ACTION_MONITOR) == 0)) {
+    if (!pcmk__is_set(device->flags, fenced_df_api_registered)
+        && pcmk__str_eq(action, PCMK_ACTION_MONITOR, pcmk__str_none)) {
+
         // Monitors may run only on "started" (API-registered) devices
         pcmk__info("Ignoring API '%s' action request because device %s not "
                    "active",
@@ -2092,8 +2072,7 @@ search_devices_record_result(struct device_search_s *search, const char *device,
     }
 
     if (search->replies_needed == search->replies_received) {
-
-        guint ndevices = g_list_length(search->capable);
+        unsigned int ndevices = g_list_length(search->capable);
 
         pcmk__debug("Search found %d device%s that can perform '%s' targeting "
                     "%s",
@@ -2322,7 +2301,7 @@ can_fence_host_with_device(fenced_device_t *dev,
 }
 
 static void
-search_devices(gpointer key, gpointer value, gpointer user_data)
+search_devices(void *key, void *value, void *user_data)
 {
     fenced_device_t *dev = value;
     struct device_search_s *search = user_data;
@@ -2338,7 +2317,7 @@ get_capable_devices(const char *host, const char *action, int timeout,
                     uint32_t support_action_only)
 {
     struct device_search_s *search;
-    guint ndevices = g_hash_table_size(device_table);
+    unsigned int ndevices = g_hash_table_size(device_table);
 
     if (ndevices == 0) {
         callback(NULL, user_data);
@@ -2640,7 +2619,7 @@ log_async_result(const async_command_t *cmd,
 {
     int log_level = LOG_ERR;
     int output_log_level = PCMK__LOG_NEVER;
-    guint devices_remaining = g_list_length(cmd->next_device_iter);
+    unsigned int devices_remaining = g_list_length(cmd->next_device_iter);
 
     GString *msg = g_string_sized_new(80); // Reasonable starting size
 
@@ -2812,6 +2791,12 @@ reply_to_duplicates(async_command_t *cmd, const pcmk__action_result_t *result,
             continue;
         }
 
+        // Do not merge with an in-flight fencing action
+        if (cmd_other->activating_on != NULL
+            || cmd_other->active_on != NULL) {
+            continue;
+        }
+
         /* A pending operation matches if:
          * 1. The client connections are different.
          * 2. The target is the same.
@@ -2930,7 +2915,7 @@ stonith_fence_get_devices_cb(GList * devices, void *user_data)
 {
     async_command_t *cmd = user_data;
     fenced_device_t *device = NULL;
-    guint ndevices = g_list_length(devices);
+    unsigned int ndevices = g_list_length(devices);
 
     pcmk__info("Found %d matching device%s for target '%s'", ndevices,
                pcmk__plural_s(ndevices), cmd->target);
@@ -3075,7 +3060,7 @@ fenced_construct_reply(const xmlNode *request, xmlNode *data,
             PCMK__XA_ST_CALLOPT,
         };
 
-        for (int lpc = 0; lpc < PCMK__NELEM(names); lpc++) {
+        for (int lpc = 0; lpc < G_N_ELEMENTS(names); lpc++) {
             name = names[lpc];
             value = pcmk__xe_get(request, name);
             pcmk__xe_set(reply, name, value);

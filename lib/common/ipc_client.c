@@ -9,26 +9,36 @@
 
 #include <crm_internal.h>
 
+#include <errno.h>                  // E*, errno
+#include <inttypes.h>               // PRId32, int32_t, uint32_t
+#include <limits.h>                 // PATH_MAX
+#include <poll.h>                   // POLLIN, pollfd, poll
+#include <stdbool.h>                // bool, false, true
+#include <stdlib.h>                 // NULL, calloc, free, size_t
+#include <string.h>                 // memccpy, strdup, strerror
 #if defined(HAVE_UCRED) || defined(HAVE_SOCKPEERCRED)
-#include <sys/socket.h>
+#include <sys/socket.h>             // getsockopt, ucred, SOL_SOCKET
 #elif defined(HAVE_GETPEERUCRED)
 #include <ucred.h>
 #endif
+#include <sys/types.h>              // gid_t, uid_t, pid_t
+#include <sys/uio.h>                // iovec
+#include <time.h>                   // time
 
-#include <stdbool.h>
-#include <stdio.h>
-#include <sys/types.h>
-#include <errno.h>
-#include <bzlib.h>
+#include <glib.h>                   // FALSE, guint8, g_clear_pointer
+#include <libxml/tree.h>            // xmlNode
+#include <qb/qbipc_common.h>        // qb_ipc_response_header
+#include <qb/qbipcc.h>              // qb_ipcc_connection_t
+#include <qb/qblog.h>               // QB_XS
 
-#include <crm/crm.h>   /* indirectly: pcmk_err_generic */
+#include <crm/common/ipc.h>         // crm_ipc_t, pcmk_ipc_api_t
+#include <crm/common/logging.h>     // CRM_CHECK, crm_write_blackbox
+#include <crm/common/mainloop.h>    // mainloop_del_ipc_client
+#include <crm/common/results.h>     // pcmk_rc_*, pcmk_rc_str
 #include <crm/common/xml.h>
-#include <crm/common/ipc.h>
-#include "crmcommon_private.h"
+#include <crm/crm.h>                // CRM_OP_RM_NODE_CACHE, crm_system_name
 
-static int is_ipc_provider_expected(qb_ipcc_connection_t *qb_ipc, int sock,
-                                    uid_t refuid, gid_t refgid, pid_t *gotpid,
-                                    uid_t *gotuid, gid_t *gotgid);
+#include "crmcommon_private.h"
 
 /*!
  * \brief Create a new object for using Pacemaker daemon IPC
@@ -91,6 +101,7 @@ pcmk_new_ipc_api(pcmk_ipc_api_t **api, enum pcmk_ipc_server server)
             g_clear_pointer(api, pcmk_free_ipc_api);
             return EINVAL;
     }
+
     if ((*api)->cmds == NULL) {
         g_clear_pointer(api, pcmk_free_ipc_api);
         return ENOMEM;
@@ -117,13 +128,15 @@ pcmk_new_ipc_api(pcmk_ipc_api_t **api, enum pcmk_ipc_server server)
 static void
 free_daemon_specific_data(pcmk_ipc_api_t *api)
 {
-    if ((api != NULL) && (api->cmds != NULL)) {
-        if ((api->cmds->free_data != NULL) && (api->api_data != NULL)) {
-            g_clear_pointer(&api->api_data, api->cmds->free_data);
-        }
-
-        g_clear_pointer(&api->cmds, free);
+    if ((api == NULL) || (api->cmds == NULL)) {
+        return;
     }
+
+    if (api->cmds->free_data != NULL) {
+        g_clear_pointer(&api->api_data, api->cmds->free_data);
+    }
+
+    g_clear_pointer(&api->cmds, free);
 }
 
 /*!
@@ -139,9 +152,11 @@ void
 pcmk__call_ipc_callback(pcmk_ipc_api_t *api, enum pcmk_ipc_event event_type,
                         crm_exit_t status, void *event_data)
 {
-    if ((api != NULL) && (api->cb != NULL)) {
-        api->cb(api, event_type, status, event_data, api->user_data);
+    if ((api == NULL) || (api->cb == NULL)) {
+        return;
     }
+
+    api->cb(api, event_type, status, event_data, api->user_data);
 }
 
 /*!
@@ -153,7 +168,7 @@ pcmk__call_ipc_callback(pcmk_ipc_api_t *api, enum pcmk_ipc_event event_type,
  * \note This function can be used as a main loop IPC destroy callback.
  */
 static void
-ipc_post_disconnect(gpointer user_data)
+ipc_post_disconnect(void *user_data)
 {
     pcmk_ipc_api_t *api = user_data;
 
@@ -199,6 +214,7 @@ pcmk_free_ipc_api(pcmk_ipc_api_t *api)
     if (api == NULL) {
         return;
     }
+
     pcmk__debug("Releasing %s IPC API", pcmk_ipc_name(api, true));
 
     if (api->ipc != NULL) {
@@ -214,8 +230,10 @@ pcmk_free_ipc_api(pcmk_ipc_api_t *api)
              */
             free_on_disconnect = api->free_on_disconnect = true;
         }
+
         pcmk_disconnect_ipc(api); // Frees api if free_on_disconnect is true
     }
+
     if (!free_on_disconnect) {
         free_daemon_specific_data(api);
         pcmk__trace("Freeing IPC API object");
@@ -238,11 +256,13 @@ pcmk_ipc_name(const pcmk_ipc_api_t *api, bool for_log)
     if (api == NULL) {
         return for_log? "Pacemaker" : NULL;
     }
+
     if (for_log) {
         const char *name = pcmk__server_log_name(api->server);
 
         return pcmk__s(name, "Pacemaker");
     }
+
     switch (api->server) {
         // These servers do not have pcmk_ipc_api_t implementations yet
         case pcmk_ipc_based:
@@ -283,11 +303,11 @@ static bool
 call_api_dispatch(pcmk_ipc_api_t *api, xmlNode *message)
 {
     pcmk__log_xml_trace(message, "ipc-received");
-    if ((api->cmds != NULL) && (api->cmds->dispatch != NULL)) {
-        return api->cmds->dispatch(api, message);
+    if ((api->cmds == NULL) || (api->cmds->dispatch == NULL)) {
+        return false;
     }
 
-    return false;
+    return api->cmds->dispatch(api, message);
 }
 
 /*!
@@ -309,7 +329,7 @@ static int
 dispatch_ipc_data(const char *buffer, pcmk_ipc_api_t *api)
 {
     bool more = false;
-    xmlNode *msg;
+    xmlNode *msg = NULL;
 
     if (buffer == NULL) {
         pcmk__warn("Empty message received from %s IPC",
@@ -329,9 +349,9 @@ dispatch_ipc_data(const char *buffer, pcmk_ipc_api_t *api)
 
     if (more) {
         return EINPROGRESS;
-    } else {
-        return pcmk_rc_ok;
     }
+
+    return pcmk_rc_ok;
 }
 
 /*!
@@ -347,7 +367,7 @@ dispatch_ipc_data(const char *buffer, pcmk_ipc_api_t *api)
  * \note This function can be used as a main loop IPC dispatch callback.
  */
 static int
-dispatch_ipc_source_data(const char *buffer, ssize_t length, gpointer user_data)
+dispatch_ipc_source_data(const char *buffer, ssize_t length, void *user_data)
 {
     pcmk_ipc_api_t *api = user_data;
 
@@ -377,14 +397,14 @@ dispatch_ipc_source_data(const char *buffer, ssize_t length, gpointer user_data)
 int
 pcmk_poll_ipc(const pcmk_ipc_api_t *api, int timeout_ms)
 {
-    int rc;
+    int rc = pcmk_rc_ok;
     struct pollfd pollfd = { 0, };
 
     if ((api == NULL) || (api->dispatch_type != pcmk_ipc_dispatch_poll)) {
         return EINVAL;
     }
 
-    rc = pcmk__ipc_fd(api->ipc, &(pollfd.fd));
+    rc = pcmk__ipc_fd(api->ipc, &pollfd.fd);
     if (rc != pcmk_rc_ok) {
         pcmk__debug("Could not obtain file descriptor for %s IPC: %s",
                     pcmk_ipc_name(api, true), pcmk_rc_str(rc));
@@ -398,9 +418,12 @@ pcmk_poll_ipc(const pcmk_ipc_api_t *api, int timeout_ms)
          * allocate memory; standardize the return code in that case
          */
         return (errno == EAGAIN)? ENOMEM : errno;
-    } else if (rc == 0) {
+    }
+
+    if (rc == 0) {
         return EAGAIN;
     }
+
     return pcmk_rc_ok;
 }
 
@@ -420,11 +443,14 @@ pcmk_dispatch_ipc(pcmk_ipc_api_t *api)
     if (api == NULL) {
         return;
     }
+
     while (crm_ipc_ready(api->ipc) > 0) {
-        if (crm_ipc_read(api->ipc) > 0) {
-            dispatch_ipc_data(crm_ipc_buffer(api->ipc), api);
-            pcmk__ipc_free_client_buffer(api->ipc);
+        if (crm_ipc_read(api->ipc) <= 0) {
+            continue;
         }
+
+        dispatch_ipc_data(crm_ipc_buffer(api->ipc), api);
+        pcmk__ipc_free_client_buffer(api->ipc);
     }
 }
 
@@ -432,7 +458,7 @@ pcmk_dispatch_ipc(pcmk_ipc_api_t *api)
 static int
 connect_with_main_loop(pcmk_ipc_api_t *api)
 {
-    int rc;
+    int rc = pcmk_rc_ok;
 
     struct ipc_client_callbacks callbacks = {
         .dispatch = dispatch_ipc_source_data,
@@ -440,12 +466,14 @@ connect_with_main_loop(pcmk_ipc_api_t *api)
     };
 
     rc = pcmk__add_mainloop_ipc(api->ipc, G_PRIORITY_DEFAULT, api,
-                                &callbacks, &(api->mainloop_io));
+                                &callbacks, &api->mainloop_io);
     if (rc != pcmk_rc_ok) {
         return rc;
     }
+
     pcmk__debug("Connected to %s IPC (attached to main loop)",
                 pcmk_ipc_name(api, true));
+
     /* After this point, api->mainloop_io owns api->ipc, so api->ipc
      * should not be explicitly freed.
      */
@@ -464,6 +492,7 @@ connect_without_main_loop(pcmk_ipc_api_t *api)
         pcmk__debug("Connected to %s IPC (without main loop)",
                     pcmk_ipc_name(api, true));
     }
+
     return rc;
 }
 
@@ -490,6 +519,7 @@ pcmk__connect_ipc_retry_conrefused(pcmk_ipc_api_t *api,
         if (rc == ECONNREFUSED) {
             pcmk__sleep_ms((attempts - remaining) * 500);
         }
+
         rc = pcmk__connect_ipc(api, dispatch_type, remaining);
         remaining--;
     } while (rc == ECONNREFUSED && remaining >= 0);
@@ -534,6 +564,7 @@ pcmk__connect_ipc(pcmk_ipc_api_t *api, enum pcmk_ipc_dispatch dispatch_type,
 
     pcmk__debug("Attempting connection to %s (up to %d time%s)",
                 pcmk_ipc_name(api, true), attempts, pcmk__plural_s(attempts));
+
     for (int remaining = attempts - 1; remaining >= 0; --remaining) {
         switch (dispatch_type) {
             case pcmk_ipc_dispatch_main:
@@ -561,12 +592,15 @@ pcmk__connect_ipc(pcmk_ipc_api_t *api, enum pcmk_ipc_dispatch dispatch_type,
         return rc;
     }
 
-    if ((api->cmds != NULL) && (api->cmds->post_connect != NULL)) {
-        rc = api->cmds->post_connect(api);
-        if (rc != pcmk_rc_ok) {
-            crm_ipc_close(api->ipc);
-        }
+    if ((api->cmds == NULL) || (api->cmds->post_connect == NULL)) {
+        return rc;
     }
+
+    rc = api->cmds->post_connect(api);
+    if (rc != pcmk_rc_ok) {
+        crm_ipc_close(api->ipc);
+    }
+
     return rc;
 }
 
@@ -587,6 +621,7 @@ pcmk_connect_ipc(pcmk_ipc_api_t *api, enum pcmk_ipc_dispatch dispatch_type)
         pcmk__err("Connection to %s failed: %s", pcmk_ipc_name(api, true),
                   pcmk_rc_str(rc));
     }
+
     return rc;
 }
 
@@ -607,6 +642,7 @@ pcmk_disconnect_ipc(pcmk_ipc_api_t *api)
     if ((api == NULL) || (api->ipc == NULL)) {
         return;
     }
+
     switch (api->dispatch_type) {
         case pcmk_ipc_dispatch_main:
             {
@@ -659,6 +695,7 @@ pcmk_register_ipc_callback(pcmk_ipc_api_t *api, pcmk_ipc_callback_t cb,
     if (api == NULL) {
         return;
     }
+
     api->cb = cb;
     api->user_data = user_data;
 }
@@ -678,7 +715,7 @@ pcmk_register_ipc_callback(pcmk_ipc_api_t *api, pcmk_ipc_callback_t cb,
 int
 pcmk__send_ipc_request(pcmk_ipc_api_t *api, const xmlNode *request)
 {
-    int rc;
+    int rc = pcmk_rc_ok;
     xmlNode *reply = NULL;
     enum crm_ipc_flags flags = crm_ipc_flags_none;
 
@@ -704,40 +741,58 @@ pcmk__send_ipc_request(pcmk_ipc_api_t *api, const xmlNode *request)
 
     if (rc < 0) {
         return pcmk_legacy2rc(rc);
-    } else if (rc == 0) {
+    }
+
+    if (rc == 0) {
         return ENODATA;
     }
 
-    // With synchronous dispatch, we dispatch any reply now
-    if (reply != NULL) {
-        bool more = call_api_dispatch(api, reply);
-
-        pcmk__xml_free(reply);
-
-        while (more) {
-            rc = crm_ipc_read(api->ipc);
-
-            if (rc == -EAGAIN) {
-                continue;
-            } else if (rc == -ENOMSG || rc == pcmk_ok) {
-                return pcmk_rc_ok;
-            } else if (rc < 0) {
-                return -rc;
-            }
-
-            rc = dispatch_ipc_data(crm_ipc_buffer(api->ipc), api);
-            pcmk__ipc_free_client_buffer(api->ipc);
-
-            if (rc == pcmk_rc_ok) {
-                more = false;
-            } else if (rc == EINPROGRESS) {
-                more = true;
-            } else {
-                continue;
-            }
-        }
+    if (reply == NULL) {
+        return pcmk_rc_ok;
     }
-    return pcmk_rc_ok;
+
+    // With synchronous dispatch, we dispatch any reply now
+
+    if (!call_api_dispatch(api, reply)) {
+        // No more messages expected
+        pcmk__xml_free(reply);
+        return pcmk_rc_ok;
+    }
+
+    pcmk__xml_free(reply);
+
+    while (true) {
+        rc = crm_ipc_read(api->ipc);
+
+        if (rc == -EAGAIN) {
+            continue;
+        }
+
+        if (rc < 0) {
+            return pcmk_legacy2rc(rc);
+        }
+
+        if (rc == 0) {
+            // Empty message, so nothing to dispatch
+            pcmk__ipc_free_client_buffer(api->ipc);
+            return pcmk_rc_ok;
+        }
+
+        rc = dispatch_ipc_data(crm_ipc_buffer(api->ipc), api);
+        pcmk__ipc_free_client_buffer(api->ipc);
+
+        if (rc == pcmk_rc_ok) {
+            return pcmk_rc_ok;
+        }
+
+        /* dispatch_ipc_data() returned either EINPROGRESS (indicating that we
+         * expect more messages) or an error.
+         *
+         * @TODO We currently ignore errors and treat them the same as
+         * EINPROGRESS, continuing this read-and-dispatch loop. Should we handle
+         * errors?
+         */
+    }
 }
 
 /*!
@@ -802,6 +857,7 @@ create_purge_node_request(const pcmk_ipc_api_t *api, const char *node_name,
         default: // pcmk_ipc_unknown (shouldn't be possible)
             return NULL;
     }
+
     return request;
 }
 
@@ -825,6 +881,7 @@ pcmk_ipc_purge_node(pcmk_ipc_api_t *api, const char *node_name, uint32_t nodeid)
     if (api == NULL) {
         return EINVAL;
     }
+
     if ((node_name == NULL) && (nodeid == 0)) {
         return EINVAL;
     }
@@ -833,6 +890,7 @@ pcmk_ipc_purge_node(pcmk_ipc_api_t *api, const char *node_name, uint32_t nodeid)
     if (request == NULL) {
         return EOPNOTSUPP;
     }
+
     rc = pcmk__send_ipc_request(api, request);
     pcmk__xml_free(request);
 
@@ -852,7 +910,25 @@ struct crm_ipc_s {
     GByteArray *buffer;
     char *server_name;          // server IPC name being connected to
     qb_ipcc_connection_t *ipc;
+    GByteArray *event_buffer;
 };
+
+/*!
+ * \internal
+ * \brief Free the event-specific IPC buffer
+ *
+ * \param[in,out] ipc Generic IPC object
+ */
+static void
+free_event_buffer(crm_ipc_t *ipc)
+{
+    if (ipc->event_buffer == NULL) {
+        return;
+    }
+
+    g_byte_array_free(ipc->event_buffer, TRUE);
+    ipc->event_buffer = NULL;
+}
 
 /*!
  * \brief Create a new (legacy) object for using Pacemaker daemon IPC
@@ -898,639 +974,6 @@ crm_ipc_new(const char *name, size_t max_size)
 
 /*!
  * \internal
- * \brief Connect a generic (not daemon-specific) IPC object
- *
- * \param[in,out] ipc  Generic IPC object to connect
- *
- * \return Standard Pacemaker return code
- */
-int
-pcmk__connect_generic_ipc(crm_ipc_t *ipc)
-{
-    uid_t cl_uid = 0;
-    gid_t cl_gid = 0;
-    pid_t found_pid = 0;
-    uid_t found_uid = 0;
-    gid_t found_gid = 0;
-    int rc = pcmk_rc_ok;
-
-    if (ipc == NULL) {
-        return EINVAL;
-    }
-
-    ipc->need_reply = FALSE;
-    ipc->ipc = qb_ipcc_connect(ipc->server_name, crm_ipc_default_buffer_size());
-    if (ipc->ipc == NULL) {
-        return errno;
-    }
-
-    rc = qb_ipcc_fd_get(ipc->ipc, &ipc->pfd.fd);
-    if (rc < 0) { // -errno
-        crm_ipc_close(ipc);
-        return -rc;
-    }
-
-    rc = pcmk__daemon_user(&cl_uid, &cl_gid);
-    if (rc != pcmk_rc_ok) {
-        crm_ipc_close(ipc);
-        return rc;
-    }
-
-    rc = is_ipc_provider_expected(ipc->ipc, ipc->pfd.fd, cl_uid, cl_gid,
-                                  &found_pid, &found_uid, &found_gid);
-    if (rc != pcmk_rc_ok) {
-        if (rc == pcmk_rc_ipc_unauthorized) {
-            pcmk__info("%s IPC provider authentication failed: process %lld "
-                       "has uid %lld (expected %lld) and gid %lld (expected "
-                       "%lld)",
-                       ipc->server_name,
-                       (long long) PCMK__SPECIAL_PID_AS_0(found_pid),
-                       (long long) found_uid, (long long) cl_uid,
-                       (long long) found_gid, (long long) cl_gid);
-        }
-        crm_ipc_close(ipc);
-        return rc;
-    }
-
-    return pcmk_rc_ok;
-}
-
-void
-crm_ipc_close(crm_ipc_t * client)
-{
-    if (client) {
-        if (client->ipc) {
-            qb_ipcc_connection_t *ipc = client->ipc;
-
-            client->ipc = NULL;
-            qb_ipcc_disconnect(ipc);
-        }
-    }
-}
-
-void
-crm_ipc_destroy(crm_ipc_t * client)
-{
-    if (client) {
-        if (client->ipc && qb_ipcc_is_connected(client->ipc)) {
-            pcmk__notice("Destroying active %s IPC connection",
-                         client->server_name);
-            /* The next line is basically unsafe
-             *
-             * If this connection was attached to mainloop and mainloop is active,
-             *   the 'disconnected' callback will end up back here and we'll end
-             *   up free'ing the memory twice - something that can still happen
-             *   even without this if we destroy a connection and it closes before
-             *   we call exit
-             */
-            /* crm_ipc_close(client); */
-        } else {
-            pcmk__trace("Destroying inactive %s IPC connection",
-                        client->server_name);
-        }
-
-        if (client->buffer != NULL) {
-            pcmk__ipc_free_client_buffer(client);
-        }
-
-        free(client->server_name);
-        free(client);
-    }
-}
-
-/*!
- * \internal
- * \brief Get the file descriptor for a generic IPC object
- *
- * \param[in,out] ipc  Generic IPC object to get file descriptor for
- * \param[out]    fd   Where to store file descriptor
- *
- * \return Standard Pacemaker return code
- */
-int
-pcmk__ipc_fd(crm_ipc_t *ipc, int *fd)
-{
-    if ((ipc == NULL) || (fd == NULL)) {
-        return EINVAL;
-    }
-    if ((ipc->ipc == NULL) || (ipc->pfd.fd < 0)) {
-        return ENOTCONN;
-    }
-    *fd = ipc->pfd.fd;
-    return pcmk_rc_ok;
-}
-
-int
-crm_ipc_get_fd(crm_ipc_t * client)
-{
-    int fd = -1;
-
-    if (pcmk__ipc_fd(client, &fd) != pcmk_rc_ok) {
-        pcmk__err("Could not obtain file descriptor for %s IPC",
-                  ((client == NULL)? "unspecified" : client->server_name));
-        errno = EINVAL;
-        return -EINVAL;
-    }
-    return fd;
-}
-
-bool
-crm_ipc_connected(crm_ipc_t * client)
-{
-    bool rc = FALSE;
-
-    if (client == NULL) {
-        pcmk__trace("No client");
-        return FALSE;
-
-    } else if (client->ipc == NULL) {
-        pcmk__trace("No connection");
-        return FALSE;
-
-    } else if (client->pfd.fd < 0) {
-        pcmk__trace("Bad descriptor");
-        return FALSE;
-    }
-
-    rc = qb_ipcc_is_connected(client->ipc);
-    if (rc == FALSE) {
-        client->pfd.fd = -EINVAL;
-    }
-    return rc;
-}
-
-/*!
- * \brief Check whether an IPC connection is ready to be read
- *
- * \param[in,out] client  Connection to check
- *
- * \return Positive value if ready to be read, 0 if not ready, -errno on error
- */
-int
-crm_ipc_ready(crm_ipc_t *client)
-{
-    int rc;
-
-    pcmk__assert(client != NULL);
-
-    if (!crm_ipc_connected(client)) {
-        return -ENOTCONN;
-    }
-
-    client->pfd.revents = 0;
-    rc = poll(&(client->pfd), 1, 0);
-    return (rc < 0)? -errno : rc;
-}
-
-long
-crm_ipc_read(crm_ipc_t *client)
-{
-    guint8 *buffer = NULL;
-    long rc = -ENOMSG;
-
-    pcmk__assert((client != NULL) && (client->ipc != NULL));
-    buffer = g_malloc0(crm_ipc_default_buffer_size());
-
-    do {
-        pcmk__ipc_header_t *header = NULL;
-        ssize_t bytes = qb_ipcc_event_recv(client->ipc, buffer,
-                                           crm_ipc_default_buffer_size(), 0);
-
-        header = (pcmk__ipc_header_t *)(void *) buffer;
-
-        if (bytes <= 0) {
-            pcmk__trace("No message received from %s IPC: %s",
-                        client->server_name, strerror(-bytes));
-
-            if (!crm_ipc_connected(client) || bytes == -ENOTCONN) {
-                pcmk__err("Connection to %s IPC failed", client->server_name);
-                rc = -ENOTCONN;
-                pcmk__ipc_free_client_buffer(client);
-
-            } else if (bytes == -EAGAIN) {
-                rc = -EAGAIN;
-            }
-
-            goto done;
-        }
-
-        if (bytes != header->size + sizeof(pcmk__ipc_header_t)) {
-            pcmk__err("Message size does not match header");
-            rc = -EBADMSG;
-            pcmk__ipc_free_client_buffer(client);
-            goto done;
-        }
-
-        pcmk__trace("Received %s IPC event %" PRId32 " size=%" PRIu32 " rc=%zu",
-                    client->server_name, header->qb.id, header->qb.size, bytes);
-
-        rc = pcmk__ipc_msg_append(&client->buffer, buffer);
-
-        if (rc == pcmk_rc_ok) {
-            break;
-        } else if (rc == pcmk_rc_ipc_more) {
-            continue;
-        } else {
-            pcmk__ipc_free_client_buffer(client);
-            rc = pcmk_rc2legacy(rc);
-            goto done;
-        }
-    } while (true);
-
-    if (client->buffer->len > 0) {
-        /* Data length excluding the header */
-        rc = client->buffer->len - sizeof(pcmk__ipc_header_t);
-    }
-
-done:
-    g_free(buffer);
-    return rc;
-}
-
-void
-pcmk__ipc_free_client_buffer(crm_ipc_t *client)
-{
-    pcmk__assert(client != NULL);
-
-    if (client->buffer != NULL) {
-        g_byte_array_free(client->buffer, TRUE);
-        client->buffer = NULL;
-    }
-}
-
-const char *
-crm_ipc_buffer(crm_ipc_t * client)
-{
-    pcmk__assert(client != NULL);
-    CRM_CHECK(client->buffer != NULL, return NULL);
-    return (const char *) (client->buffer->data + sizeof(pcmk__ipc_header_t));
-}
-
-uint32_t
-crm_ipc_buffer_flags(crm_ipc_t * client)
-{
-    pcmk__ipc_header_t *header = NULL;
-
-    pcmk__assert(client != NULL);
-    if (client->buffer == NULL) {
-        return 0;
-    }
-
-    header = (pcmk__ipc_header_t *)(void*) client->buffer->data;
-    return header->flags;
-}
-
-const char *
-crm_ipc_name(crm_ipc_t * client)
-{
-    pcmk__assert(client != NULL);
-    return client->server_name;
-}
-
-// \return Standard Pacemaker return code
-static int
-internal_ipc_get_reply(crm_ipc_t *client, int request_id, int ms_timeout,
-                       ssize_t *bytes, xmlNode **reply)
-{
-    guint8 *buffer = NULL;
-    pcmk__ipc_header_t *hdr = NULL;
-    time_t timeout = 0;
-    int32_t qb_timeout = -1;
-    int rc = pcmk_rc_ok;
-    int reply_id = 0;
-
-    if (ms_timeout > 0) {
-        timeout = time(NULL) + 1 + pcmk__timeout_ms2s(ms_timeout);
-        qb_timeout = 1000;
-    }
-
-    /* get the reply */
-    pcmk__trace("Expecting reply to %s IPC message %d", client->server_name,
-                request_id);
-
-    buffer = g_malloc0(crm_ipc_default_buffer_size());
-
-    do {
-        guint8 *data = NULL;
-        xmlNode *xml = NULL;
-
-        *bytes = qb_ipcc_recv(client->ipc, buffer, crm_ipc_default_buffer_size(),
-                              qb_timeout);
-
-        hdr = (pcmk__ipc_header_t *) (void *) buffer;
-
-        if (*bytes <= 0) {
-            if (!crm_ipc_connected(client)) {
-                pcmk__err("%s IPC provider disconnected while waiting for "
-                          "message %d",
-                          client->server_name, request_id);
-                break;
-            }
-
-            continue;
-
-        } else if (*bytes != hdr->size + sizeof(pcmk__ipc_header_t)) {
-            pcmk__err("Message size does not match header");
-            *bytes = -EBADMSG;
-            break;
-        }
-
-        reply_id = hdr->qb.id;
-
-        if (reply_id == request_id) {
-            /* Got the reply we were expecting. */
-            rc = pcmk__ipc_msg_append(&client->buffer, buffer);
-
-            if (rc == pcmk_rc_ok) {
-                break;
-            } else if (rc == pcmk_rc_ipc_more) {
-                continue;
-            } else {
-                goto done;
-            }
-        }
-
-        data = buffer + sizeof(pcmk__ipc_header_t);
-        xml = pcmk__xml_parse((const char *) data);
-
-        if (reply_id < request_id) {
-            pcmk__err("Discarding old reply %d (need %d)", reply_id,
-                      request_id);
-            pcmk__log_xml_notice(xml, "OldIpcReply");
-
-        } else if (reply_id > request_id) {
-            pcmk__err("Discarding newer reply %d (need %d)", reply_id,
-                      request_id);
-            pcmk__log_xml_notice(xml, "ImpossibleReply");
-            pcmk__assert(hdr->qb.id <= request_id);
-        }
-    } while (time(NULL) < timeout || (timeout == 0 && *bytes == -EAGAIN));
-
-    if (*bytes < 0) {
-        rc = (int) -*bytes; // System errno
-        pcmk__trace("%s reply to %s IPC %d: %s " QB_XS " rc=%d",
-                    (client->buffer == NULL) ? "No" : "Incomplete",
-                    client->server_name, request_id, pcmk_rc_str(rc), rc);
-    } else if ((client->buffer != NULL) && (client->buffer->len > 0)) {
-        pcmk__trace("Received %u-byte reply %d to %s IPC %d: %.100s",
-                    client->buffer->len, reply_id, client->server_name,
-                    request_id, crm_ipc_buffer(client));
-
-        if (reply != NULL) {
-            *reply = pcmk__xml_parse(crm_ipc_buffer(client));
-        }
-    }
-    /* If bytes == 0, we'll return that to crm_ipc_send which will interpret
-     * that as pcmk_rc_ok, log that the IPC request failed (since we did not
-     * give it a valid reply), and return that 0 to its callers.  It's up to
-     * the callers to take appropriate action after that.
-     */
-
-    /* Once we've parsed the client buffer as XML and saved it to reply,
-     * there's no need to keep the client buffer around anymore.  Free it here
-     * to avoid having to do this anywhere crm_ipc_send is called.
-     */
-done:
-    pcmk__ipc_free_client_buffer(client);
-    g_free(buffer);
-    return rc;
-}
-
-static int
-discard_old_replies(crm_ipc_t *client, int32_t ms_timeout)
-{
-    pcmk__ipc_header_t *header = NULL;
-    int rc = pcmk_rc_ok;
-    ssize_t qb_rc = 0;
-    char *buffer = pcmk__assert_alloc(crm_ipc_default_buffer_size(),
-                                      sizeof(char));
-
-    qb_rc = qb_ipcc_recv(client->ipc, buffer, crm_ipc_default_buffer_size(),
-                         ms_timeout);
-
-    if (qb_rc < 0) {
-        pcmk__warn("Sending %s IPC disabled until pending reply received",
-                   client->server_name);
-        rc = EALREADY;
-        goto done;
-    }
-
-    header = (pcmk__ipc_header_t *)(void *) buffer;
-
-    if (!pcmk__valid_ipc_header(header)) {
-        rc = EBADMSG;
-
-    } else if (!pcmk__is_set(header->flags, crm_ipc_multipart)
-               || pcmk__is_set(header->flags, crm_ipc_multipart_end)) {
-
-        pcmk__notice("Sending %s IPC re-enabled after pending reply received",
-                     client->server_name);
-        client->need_reply = FALSE;
-
-    } else {
-        pcmk__warn("Sending %s IPC disabled until multipart IPC message reply "
-                   "received", client->server_name);
-        rc = EALREADY;
-    }
-
-done:
-    free(buffer);
-    return rc;
-}
-
-/*!
- * \brief Send an IPC XML message
- *
- * \param[in,out] client      Connection to IPC server
- * \param[in]     message     XML message to send
- * \param[in]     flags       Bitmask of crm_ipc_flags
- * \param[in]     ms_timeout  Give up if not sent within this much time
- *                            (5 seconds if 0, or no timeout if negative)
- * \param[out]    reply       Reply from server (or NULL if none)
- *
- * \return Negative errno on error, otherwise size of reply received in bytes
- *         if reply was needed, otherwise number of bytes sent
- */
-int
-crm_ipc_send(crm_ipc_t *client, const xmlNode *message,
-             enum crm_ipc_flags flags, int32_t ms_timeout, xmlNode **reply)
-{
-    int rc = 0;
-    ssize_t bytes = 0;
-    ssize_t sent_bytes = 0;
-    struct iovec *iov = NULL;
-    static uint32_t id = 0;
-    pcmk__ipc_header_t *header;
-    GString *iov_buffer = NULL;
-    uint16_t index = 0;
-
-    if (client == NULL) {
-        pcmk__notice("Can't send IPC request without connection (bug?): %.100s",
-                     message);
-        return -ENOTCONN;
-
-    } else if (!crm_ipc_connected(client)) {
-        /* Don't even bother */
-        pcmk__notice("Can't send %s IPC requests: Connection closed",
-                     client->server_name);
-        return -ENOTCONN;
-    }
-
-    if (ms_timeout == 0) {
-        ms_timeout = 5000;
-    }
-
-    /* This block exists only to clear out any old replies that we haven't
-     * yet read.  We don't care about their contents since it's too late to
-     * do anything with them, so we just read and throw them away.
-     */
-    if (client->need_reply) {
-        int discard_rc = discard_old_replies(client, ms_timeout);
-
-        if (discard_rc != pcmk_rc_ok) {
-            return pcmk_rc2legacy(discard_rc);
-        }
-    }
-
-    id++;
-    CRM_LOG_ASSERT(id != 0); /* Crude wrap-around detection */
-
-    iov_buffer = g_string_sized_new(1024);
-    pcmk__xml_string(message, 0, iov_buffer, 0);
-
-    do {
-        ssize_t qb_rc = 0;
-        time_t timeout = 0;
-
-        rc = pcmk__ipc_prepare_iov(id, iov_buffer, index, &iov, &bytes);
-
-        if ((rc != pcmk_rc_ok) && (rc != pcmk_rc_ipc_more)) {
-            pcmk__warn("Couldn't prepare %s IPC request: %s " QB_XS " rc=%d",
-                       client->server_name, pcmk_rc_str(rc), rc);
-            g_string_free(iov_buffer, TRUE);
-            return pcmk_rc2legacy(rc);
-        }
-
-        header = iov[0].iov_base;
-        pcmk__set_ipc_flags(header->flags, client->server_name, flags);
-
-        if (pcmk__is_set(flags, crm_ipc_proxied)) {
-            /* Don't look for a synchronous response */
-            pcmk__clear_ipc_flags(flags, "client", crm_ipc_client_response);
-        }
-
-        if (pcmk__is_set(header->flags, crm_ipc_multipart)) {
-            bool is_end = pcmk__is_set(header->flags, crm_ipc_multipart_end);
-
-            pcmk__trace("Sending %s IPC request %" PRId32 " "
-                        "(%spart %" PRIu16 ") of %" PRId32 " bytes "
-                        "using %dms timeout",
-                        client->server_name, header->qb.id,
-                        (is_end ? "final " : ""), index, header->qb.size,
-                        ms_timeout);
-            pcmk__trace("Text = %s", (char *) iov[1].iov_base);
-
-        } else {
-            pcmk__trace("Sending %s IPC request %" PRId32 " "
-                        "of %" PRId32 " bytes using %dms timeout",
-                        client->server_name, header->qb.id, header->qb.size,
-                        ms_timeout);
-            pcmk__trace("Text = %s", (char *) iov[1].iov_base);
-        }
-
-        /* Send the IPC request, respecting any timeout we were passed */
-        if (ms_timeout > 0) {
-            timeout = time(NULL) + 1 + pcmk__timeout_ms2s(ms_timeout);
-        }
-
-        do {
-            qb_rc = qb_ipcc_sendv(client->ipc, iov, 2);
-        } while ((qb_rc == -EAGAIN) && ((timeout == 0) || (time(NULL) < timeout)));
-
-        /* An error occurred when sending. */
-        if (qb_rc <= 0) {
-            rc = (int) qb_rc;   // Negative of system errno
-            goto send_cleanup;
-        }
-
-        /* Sending succeeded.  The next action depends on whether this was a
-         * multipart IPC message or not.
-         */
-        if (rc == pcmk_rc_ok) {
-            /* This was either a standalone IPC message or the last part of
-             * a multipart message.  Set the return value and break out of
-             * this processing loop.
-             */
-            sent_bytes += qb_rc;
-            rc = (int) sent_bytes;
-            break;
-        } else {
-            /* There's no way to get here for any value other than rc == pcmk_rc_more
-             * given the check right after pcmk__ipc_prepare_iov.
-             *
-             * This was a multipart message, loop to process the next chunk.
-             */
-            sent_bytes += qb_rc;
-            index++;
-        }
-
-        g_clear_pointer(&iov, pcmk_free_ipc_event);
-    } while (true);
-
-    /* If we should not wait for a response, bail now */
-    if (!pcmk__is_set(flags, crm_ipc_client_response)) {
-        pcmk__trace("Not waiting for reply to %s IPC request %d",
-                    client->server_name, header->qb.id);
-        goto send_cleanup;
-    }
-
-    pcmk__ipc_free_client_buffer(client);
-    rc = internal_ipc_get_reply(client, header->qb.id, ms_timeout, &bytes, reply);
-    if (rc == pcmk_rc_ok) {
-        rc = (int) bytes; // Size of reply received
-    } else {
-        /* rc is either a positive system errno or a negative standard Pacemaker
-         * return code.  If it's an errno, we need to convert it back to a
-         * negative number for comparison and return at the end of this function.
-         */
-        rc = pcmk_rc2legacy(rc);
-
-        if (ms_timeout > 0) {
-            /* We didn't get the reply in time, so disable future sends for now.
-             * The only alternative would be to close the connection since we
-             * don't know how to detect and discard out-of-sequence replies.
-             *
-             * @TODO Implement out-of-sequence detection
-             */
-            client->need_reply = TRUE;
-        }
-    }
-
-  send_cleanup:
-    if (!crm_ipc_connected(client)) {
-        pcmk__notice("Couldn't send %s IPC request %d: Connection closed "
-                     QB_XS " rc=%d",
-                     client->server_name, header->qb.id, rc);
-
-    } else if (rc == -ETIMEDOUT) {
-        pcmk__warn("%s IPC request %d failed: %s after %dms " QB_XS " rc=%d",
-                   client->server_name, header->qb.id, pcmk_strerror(rc),
-                   ms_timeout, rc);
-        crm_write_blackbox(0, NULL);
-
-    } else if (rc <= 0) {
-        pcmk__warn("%s IPC request %d failed: %s " QB_XS " rc=%d",
-                   client->server_name, header->qb.id,
-                   ((rc == 0)? "No bytes sent" : pcmk_strerror(rc)), rc);
-    }
-
-    g_string_free(iov_buffer, TRUE);
-    pcmk_free_ipc_event(iov);
-    // coverity[return_overflow]
-    return rc;
-}
-
-/*!
  * \brief Ensure an IPC provider has expected user or group
  *
  * \param[in]  qb_ipc  libqb client connection if available
@@ -1647,20 +1090,714 @@ found:
     return pcmk_rc_ok;
 }
 
+/*!
+ * \internal
+ * \brief Connect a generic (not daemon-specific) IPC object
+ *
+ * \param[in,out] ipc  Generic IPC object to connect
+ *
+ * \return Standard Pacemaker return code
+ */
+int
+pcmk__connect_generic_ipc(crm_ipc_t *ipc)
+{
+    uid_t cl_uid = 0;
+    gid_t cl_gid = 0;
+    pid_t found_pid = 0;
+    uid_t found_uid = 0;
+    gid_t found_gid = 0;
+    int rc = pcmk_rc_ok;
+
+    if (ipc == NULL) {
+        return EINVAL;
+    }
+
+    ipc->need_reply = FALSE;
+    ipc->ipc = qb_ipcc_connect(ipc->server_name, crm_ipc_default_buffer_size());
+    if (ipc->ipc == NULL) {
+        return errno;
+    }
+
+    rc = qb_ipcc_fd_get(ipc->ipc, &ipc->pfd.fd);
+    if (rc < 0) { // -errno
+        crm_ipc_close(ipc);
+        return -rc;
+    }
+
+    rc = pcmk__daemon_user(&cl_uid, &cl_gid);
+    if (rc != pcmk_rc_ok) {
+        crm_ipc_close(ipc);
+        return rc;
+    }
+
+    rc = is_ipc_provider_expected(ipc->ipc, ipc->pfd.fd, cl_uid, cl_gid,
+                                  &found_pid, &found_uid, &found_gid);
+    if (rc == pcmk_rc_ok) {
+        return rc;
+    }
+
+    if (rc == pcmk_rc_ipc_unauthorized) {
+        pcmk__info("%s IPC provider authentication failed: process %lld "
+                   "has uid %lld (expected %lld) and gid %lld (expected "
+                   "%lld)",
+                   ipc->server_name,
+                   (long long) PCMK__SPECIAL_PID_AS_0(found_pid),
+                   (long long) found_uid, (long long) cl_uid,
+                   (long long) found_gid, (long long) cl_gid);
+    }
+    crm_ipc_close(ipc);
+    return rc;
+}
+
+void
+crm_ipc_close(crm_ipc_t *client)
+{
+    if (client == NULL) {
+        return;
+    }
+
+    g_clear_pointer(&client->ipc, qb_ipcc_disconnect);
+    free_event_buffer(client);
+}
+
+void
+crm_ipc_destroy(crm_ipc_t *client)
+{
+    if (client == NULL) {
+        return;
+    }
+
+    if (qb_ipcc_is_connected(client->ipc)) {
+        pcmk__notice("Destroying active %s IPC connection",
+                     client->server_name);
+        /* The next line is basically unsafe
+         *
+         * If this connection was attached to mainloop and mainloop is active,
+         *   the 'disconnected' callback will end up back here and we'll end
+         *   up free'ing the memory twice - something that can still happen
+         *   even without this if we destroy a connection and it closes before
+         *   we call exit
+         */
+        /* crm_ipc_close(client); */
+    } else {
+        pcmk__trace("Destroying inactive %s IPC connection",
+                    client->server_name);
+    }
+
+    pcmk__ipc_free_client_buffer(client);
+    free(client->server_name);
+    free(client);
+}
+
+/*!
+ * \internal
+ * \brief Get the file descriptor for a generic IPC object
+ *
+ * \param[in,out] ipc  Generic IPC object to get file descriptor for
+ * \param[out]    fd   Where to store file descriptor
+ *
+ * \return Standard Pacemaker return code
+ */
+int
+pcmk__ipc_fd(crm_ipc_t *ipc, int *fd)
+{
+    if ((ipc == NULL) || (fd == NULL)) {
+        return EINVAL;
+    }
+
+    if ((ipc->ipc == NULL) || (ipc->pfd.fd < 0)) {
+        return ENOTCONN;
+    }
+
+    *fd = ipc->pfd.fd;
+    return pcmk_rc_ok;
+}
+
+int
+crm_ipc_get_fd(crm_ipc_t * client)
+{
+    int fd = -1;
+
+    if (pcmk__ipc_fd(client, &fd) == pcmk_rc_ok) {
+        return fd;
+    }
+
+    pcmk__err("Could not obtain file descriptor for %s IPC",
+              ((client == NULL)? "unspecified" : client->server_name));
+    errno = EINVAL;
+    return -EINVAL;
+}
+
+bool
+crm_ipc_connected(crm_ipc_t * client)
+{
+    if (client == NULL) {
+        pcmk__trace("No client");
+        return false;
+    }
+
+    if (client->ipc == NULL) {
+        pcmk__trace("No connection");
+        return false;
+    }
+
+    if (client->pfd.fd < 0) {
+        pcmk__trace("Bad descriptor");
+        return false;
+    }
+
+    if (!qb_ipcc_is_connected(client->ipc)) {
+        client->pfd.fd = -EINVAL;
+        return false;
+    }
+
+    return true;
+}
+
+/*!
+ * \brief Check whether an IPC connection is ready to be read
+ *
+ * \param[in,out] client  Connection to check
+ *
+ * \return Positive value if ready to be read, 0 if not ready, -errno on error
+ */
+int
+crm_ipc_ready(crm_ipc_t *client)
+{
+    int rc = pcmk_rc_ok;
+
+    pcmk__assert(client != NULL);
+
+    if (!crm_ipc_connected(client)) {
+        return -ENOTCONN;
+    }
+
+    client->pfd.revents = 0;
+    rc = poll(&client->pfd, 1, 0);
+    return (rc < 0)? -errno : rc;
+}
+
+/*!
+ * \brief Read a client's available IPC data into the client's buffer
+ *
+ * Data is read in chunks and appended to an intermediate buffer. When a whole
+ * message has been read, the data is assigned to the client's main buffer, and
+ * the intermediate buffer is set to \c NULL.
+ *
+ * If a read returns \c -EAGAIN, the intermediate buffer is left intact so that
+ * the caller can try to finish reading the message again later.
+ *
+ * On any other error, the intermediate buffer is freed and set to \c NULL.
+ *
+ * \param[in,out] client  IPC client
+ *
+ * \return On success, number of bytes in the client buffer excluding the
+ *         header. On failure, legacy Pacemaker return code. In particular,
+ *         \c -EAGAIN indicates that the data read so far has been preserved and
+ *         the caller can try again later.
+ *
+ * \note \p client->buffer will be freed at the beginning of this function.
+ */
+long
+crm_ipc_read(crm_ipc_t *client)
+{
+    guint8 *buffer = NULL;
+    const pcmk__ipc_header_t *header = NULL;
+    long rc = 0;
+
+    /* @COMPAT An internal replacement for this function can pcmk__assert() that
+     * client and client->ipc are non-NULL, and that client->buffer is NULL
+     */
+    if ((client == NULL) || (client->ipc == NULL)) {
+        return -EINVAL;
+    }
+
+    pcmk__ipc_free_client_buffer(client);
+
+    buffer = g_malloc0(crm_ipc_default_buffer_size());
+
+    do {
+        ssize_t bytes = qb_ipcc_event_recv(client->ipc, buffer,
+                                           crm_ipc_default_buffer_size(), 0);
+
+        if (bytes <= 0) {
+            pcmk__trace("No message received from %s IPC: %s",
+                        client->server_name, strerror(-bytes));
+
+            if (!crm_ipc_connected(client) || bytes == -ENOTCONN) {
+                pcmk__err("Connection to %s IPC failed", client->server_name);
+                rc = -ENOTCONN;
+                free_event_buffer(client);
+
+            } else if (bytes == -EAGAIN) {
+                rc = -EAGAIN;
+            }
+
+            goto done;
+        }
+
+        // (void *) prevents an alignment warning from clang
+        header = (const pcmk__ipc_header_t *) (void *) buffer;
+
+        if (bytes != header->size + sizeof(pcmk__ipc_header_t)) {
+            pcmk__err("Message size does not match header");
+            rc = -EBADMSG;
+            free_event_buffer(client);
+            goto done;
+        }
+
+        pcmk__trace("Received %s IPC event %" PRId32 " size=%" PRIu32 " rc=%zu",
+                    client->server_name, header->qb.id, header->qb.size, bytes);
+
+        rc = pcmk__ipc_msg_append(&client->event_buffer, buffer);
+
+        if (rc == pcmk_rc_ok) {
+            break;
+        }
+
+        if (rc == pcmk_rc_ipc_more) {
+            continue;
+        }
+
+        free_event_buffer(client);
+        rc = pcmk_rc2legacy(rc);
+        goto done;
+    } while (true);
+
+    client->buffer = client->event_buffer;
+    client->event_buffer = NULL;
+
+    // (void *) prevents an alignment warning from clang
+    header = (const pcmk__ipc_header_t *) (void *) client->buffer->data;
+    rc = (long) header->size;
+
+done:
+    g_free(buffer);
+    return rc;
+}
+
+void
+pcmk__ipc_free_client_buffer(crm_ipc_t *client)
+{
+    pcmk__assert(client != NULL);
+
+    if (client->buffer == NULL) {
+        return;
+    }
+
+    g_byte_array_free(client->buffer, TRUE);
+    client->buffer = NULL;
+}
+
+const char *
+crm_ipc_buffer(crm_ipc_t * client)
+{
+    pcmk__assert(client != NULL);
+    CRM_CHECK(client->buffer != NULL, return NULL);
+    return (const char *) (client->buffer->data + sizeof(pcmk__ipc_header_t));
+}
+
+uint32_t
+crm_ipc_buffer_flags(crm_ipc_t * client)
+{
+    pcmk__ipc_header_t *header = NULL;
+
+    pcmk__assert(client != NULL);
+    if (client->buffer == NULL) {
+        return 0;
+    }
+
+    header = (void *) client->buffer->data;
+    return header->flags;
+}
+
+const char *
+crm_ipc_name(crm_ipc_t * client)
+{
+    pcmk__assert(client != NULL);
+    return client->server_name;
+}
+
+// \return Standard Pacemaker return code
+static int
+internal_ipc_get_reply(crm_ipc_t *client, int request_id, int ms_timeout,
+                       ssize_t *bytes, xmlNode **reply)
+{
+    guint8 *buffer = NULL;
+    pcmk__ipc_header_t *hdr = NULL;
+    time_t timeout = 0;
+    int32_t qb_timeout = -1;
+    int rc = pcmk_rc_ok;
+    int reply_id = 0;
+
+    if (ms_timeout > 0) {
+        timeout = time(NULL) + 1 + pcmk__timeout_ms2s(ms_timeout);
+        qb_timeout = 1000;
+    }
+
+    /* get the reply */
+    pcmk__trace("Expecting reply to %s IPC message %d", client->server_name,
+                request_id);
+
+    buffer = g_malloc0(crm_ipc_default_buffer_size());
+
+    do {
+        *bytes = qb_ipcc_recv(client->ipc, buffer, crm_ipc_default_buffer_size(),
+                              qb_timeout);
+
+        hdr = (void *) buffer;
+
+        if (*bytes <= 0) {
+            if (!crm_ipc_connected(client)) {
+                pcmk__err("%s IPC provider disconnected while waiting for "
+                          "message %d",
+                          client->server_name, request_id);
+                break;
+            }
+
+            continue;
+        }
+
+        if (*bytes != hdr->size + sizeof(pcmk__ipc_header_t)) {
+            pcmk__err("Message size does not match header");
+            *bytes = -EBADMSG;
+            break;
+        }
+
+        reply_id = hdr->qb.id;
+
+        /* We did not get the reply we were expecting.  There's nothing we can
+         * do about this except print it out and try again.  Hopefully the next
+         * thing we read will be correct.
+         */
+        if (reply_id != request_id) {
+            guint8 *data = buffer + sizeof(pcmk__ipc_header_t);
+            xmlNode *xml = pcmk__xml_parse((const char *) data);
+
+            if (reply_id < request_id) {
+                pcmk__err("Discarding old reply %d (need %d)", reply_id,
+                          request_id);
+                pcmk__log_xml_notice(xml, "OldIpcReply");
+
+            } else {
+                pcmk__err("Discarding newer reply %d (need %d)", reply_id,
+                          request_id);
+                pcmk__log_xml_notice(xml, "ImpossibleReply");
+                pcmk__assert(hdr->qb.id <= request_id);
+            }
+
+            continue;
+        }
+
+        rc = pcmk__ipc_msg_append(&client->buffer, buffer);
+
+        /* We read the complete message, so quit this loop and process it. */
+        if (rc == pcmk_rc_ok) {
+            break;
+        }
+
+        /* We got an error, so clean up and return. */
+        if (rc != pcmk_rc_ipc_more) {
+            goto done;
+        }
+
+        /* Otherwise, there's more of the message to read so loop read
+         * the next chunk.
+         */
+    } while ((time(NULL) < timeout)
+             || ((timeout == 0)
+                 && ((*bytes == -EAGAIN) || (rc == pcmk_rc_ipc_more))));
+
+    if (*bytes < 0) {
+        rc = (int) -*bytes; // System errno
+        pcmk__trace("%s reply to %s IPC %d: %s " QB_XS " rc=%d",
+                    (client->buffer == NULL) ? "No" : "Incomplete",
+                    client->server_name, request_id, pcmk_rc_str(rc), rc);
+
+    } else if ((client->buffer != NULL) && (client->buffer->len > 0)) {
+        /* This isn't strictly true for multipart messages -- we would have read
+         * multiple headers, which means we read more than just the final length
+         * of the buffer. However, this value is really only ever used to decide
+         * whether we read something or encountered an error. The exact value is
+         * never used. So, this is close enough.
+         */
+        *bytes = client->buffer->len;
+
+        pcmk__trace("Received %zd-byte reply %d to %s IPC %d: %.100s",
+                    *bytes, reply_id, client->server_name, request_id,
+                    crm_ipc_buffer(client));
+
+        if (reply != NULL) {
+            *reply = pcmk__xml_parse(crm_ipc_buffer(client));
+        }
+    }
+    /* If bytes == 0, we'll return that to crm_ipc_send which will interpret
+     * that as pcmk_rc_ok, log that the IPC request failed (since we did not
+     * give it a valid reply), and return that 0 to its callers.  It's up to
+     * the callers to take appropriate action after that.
+     */
+
+    /* Once we've parsed the client buffer as XML and saved it to reply,
+     * there's no need to keep the client buffer around anymore.  Free it here
+     * to avoid having to do this anywhere crm_ipc_send is called.
+     */
+done:
+    pcmk__ipc_free_client_buffer(client);
+    g_free(buffer);
+    return rc;
+}
+
+static int
+discard_old_replies(crm_ipc_t *client, int32_t ms_timeout)
+{
+    pcmk__ipc_header_t *header = NULL;
+    int rc = pcmk_rc_ok;
+    ssize_t qb_rc = 0;
+    char *buffer = pcmk__assert_alloc(crm_ipc_default_buffer_size(),
+                                      sizeof(char));
+
+    qb_rc = qb_ipcc_recv(client->ipc, buffer, crm_ipc_default_buffer_size(),
+                         ms_timeout);
+
+    if (qb_rc < 0) {
+        pcmk__warn("Sending %s IPC disabled until pending reply received",
+                   client->server_name);
+        rc = EALREADY;
+        goto done;
+    }
+
+    header = (void *) buffer;
+
+    if (!pcmk__valid_ipc_header(header)) {
+        rc = EBADMSG;
+
+    } else if (!pcmk__is_set(header->flags, crm_ipc_multipart)
+               || pcmk__is_set(header->flags, crm_ipc_multipart_end)) {
+
+        pcmk__notice("Sending %s IPC re-enabled after pending reply received",
+                     client->server_name);
+        client->need_reply = FALSE;
+
+    } else {
+        pcmk__warn("Sending %s IPC disabled until multipart IPC message reply "
+                   "received", client->server_name);
+        rc = EALREADY;
+    }
+
+done:
+    free(buffer);
+    return rc;
+}
+
+/*!
+ * \brief Send an IPC XML message
+ *
+ * \param[in,out] client      Connection to IPC server
+ * \param[in]     message     XML message to send
+ * \param[in]     flags       Bitmask of crm_ipc_flags
+ * \param[in]     ms_timeout  Give up if not sent within this much time
+ *                            (5 seconds if 0, or no timeout if negative)
+ * \param[out]    reply       Reply from server (or NULL if none)
+ *
+ * \return Negative errno on error, otherwise size of reply received in bytes
+ *         if reply was needed, otherwise number of bytes sent
+ */
+int
+crm_ipc_send(crm_ipc_t *client, const xmlNode *message,
+             enum crm_ipc_flags flags, int32_t ms_timeout, xmlNode **reply)
+{
+    int rc = 0;
+    ssize_t bytes = 0;
+    ssize_t sent_bytes = 0;
+    struct iovec *iov = NULL;
+    static uint32_t id = 0;
+    pcmk__ipc_header_t *header;
+    GString *iov_buffer = NULL;
+    uint16_t index = 0;
+
+    if (client == NULL) {
+        pcmk__notice("Can't send IPC request without connection (bug?): %.100s",
+                     message);
+        return -ENOTCONN;
+    }
+
+    if (!crm_ipc_connected(client)) {
+        /* Don't even bother */
+        pcmk__notice("Can't send %s IPC requests: Connection closed",
+                     client->server_name);
+        return -ENOTCONN;
+    }
+
+    if (ms_timeout == 0) {
+        ms_timeout = 5000;
+    }
+
+    /* This block exists only to clear out any old replies that we haven't
+     * yet read.  We don't care about their contents since it's too late to
+     * do anything with them, so we just read and throw them away.
+     */
+    if (client->need_reply) {
+        int discard_rc = discard_old_replies(client, ms_timeout);
+
+        if (discard_rc != pcmk_rc_ok) {
+            return pcmk_rc2legacy(discard_rc);
+        }
+    }
+
+    id++;
+    CRM_LOG_ASSERT(id != 0); /* Crude wrap-around detection */
+
+    iov_buffer = g_string_sized_new(1024);
+    pcmk__xml_string(message, 0, iov_buffer, 0);
+
+    do {
+        ssize_t qb_rc = 0;
+        time_t timeout = 0;
+
+        rc = pcmk__ipc_prepare_iov(id, iov_buffer, index, &iov);
+
+        if ((rc != pcmk_rc_ok) && (rc != pcmk_rc_ipc_more)) {
+            pcmk__warn("Couldn't prepare %s IPC request: %s " QB_XS " rc=%d",
+                       client->server_name, pcmk_rc_str(rc), rc);
+            g_string_free(iov_buffer, TRUE);
+            return pcmk_rc2legacy(rc);
+        }
+
+        header = iov[0].iov_base;
+        pcmk__set_ipc_flags(header->flags, client->server_name, flags);
+
+        if (pcmk__is_set(flags, crm_ipc_proxied)) {
+            /* Don't look for a synchronous response */
+            pcmk__clear_ipc_flags(flags, "client", crm_ipc_client_response);
+        }
+
+        if (pcmk__is_set(header->flags, crm_ipc_multipart)) {
+            bool is_end = pcmk__is_set(header->flags, crm_ipc_multipart_end);
+
+            pcmk__trace("Sending %s IPC request %" PRId32 " "
+                        "(%spart %" PRIu16 ") of %" PRId32 " bytes "
+                        "using %dms timeout",
+                        client->server_name, header->qb.id,
+                        (is_end ? "final " : ""), index, header->qb.size,
+                        ms_timeout);
+            pcmk__trace("Text = %s", (char *) iov[1].iov_base);
+
+        } else {
+            pcmk__trace("Sending %s IPC request %" PRId32 " "
+                        "of %" PRId32 " bytes using %dms timeout",
+                        client->server_name, header->qb.id, header->qb.size,
+                        ms_timeout);
+            pcmk__trace("Text = %s", (char *) iov[1].iov_base);
+        }
+
+        /* Send the IPC request, respecting any timeout we were passed */
+        if (ms_timeout > 0) {
+            timeout = time(NULL) + 1 + pcmk__timeout_ms2s(ms_timeout);
+        }
+
+        do {
+            qb_rc = qb_ipcc_sendv(client->ipc, iov, 2);
+        } while ((qb_rc == -EAGAIN) && ((timeout == 0) || (time(NULL) < timeout)));
+
+        /* An error occurred when sending. */
+        if (qb_rc <= 0) {
+            rc = (int) qb_rc;   // Negative of system errno
+            goto send_cleanup;
+        }
+
+        /* Sending succeeded.  The next action depends on whether this was a
+         * multipart IPC message or not.
+         */
+        if (rc == pcmk_rc_ok) {
+            /* This was either a standalone IPC message or the last part of
+             * a multipart message.  Set the return value and break out of
+             * this processing loop.
+             */
+            sent_bytes += qb_rc;
+            rc = (int) sent_bytes;
+            break;
+        }
+
+        /* There's no way to get here for any value other than rc == pcmk_rc_more
+         * given the check right after pcmk__ipc_prepare_iov.
+         *
+         * This was a multipart message, loop to process the next chunk.
+         */
+        sent_bytes += qb_rc;
+        index++;
+
+        g_clear_pointer(&iov, pcmk_free_ipc_event);
+    } while (true);
+
+    /* If we should not wait for a response, bail now */
+    if (!pcmk__is_set(flags, crm_ipc_client_response)) {
+        pcmk__trace("Not waiting for reply to %s IPC request %d",
+                    client->server_name, header->qb.id);
+        goto send_cleanup;
+    }
+
+    pcmk__ipc_free_client_buffer(client);
+    rc = internal_ipc_get_reply(client, header->qb.id, ms_timeout, &bytes, reply);
+    if (rc == pcmk_rc_ok) {
+        rc = (int) bytes; // Size of reply received
+    } else {
+        /* rc is either a positive system errno or a negative standard Pacemaker
+         * return code.  If it's an errno, we need to convert it back to a
+         * negative number for comparison and return at the end of this function.
+         */
+        rc = pcmk_rc2legacy(rc);
+
+        if (ms_timeout > 0) {
+            /* We didn't get the reply in time, so disable future sends for now.
+             * The only alternative would be to close the connection since we
+             * don't know how to detect and discard out-of-sequence replies.
+             *
+             * @TODO Implement out-of-sequence detection
+             */
+            client->need_reply = TRUE;
+        }
+    }
+
+  send_cleanup:
+    if (!crm_ipc_connected(client)) {
+        pcmk__notice("Couldn't send %s IPC request %d: Connection closed "
+                     QB_XS " rc=%d",
+                     client->server_name, header->qb.id, rc);
+
+    } else if (rc == -ETIMEDOUT) {
+        pcmk__warn("%s IPC request %d failed: %s after %dms " QB_XS " rc=%d",
+                   client->server_name, header->qb.id, pcmk_strerror(rc),
+                   ms_timeout, rc);
+        crm_write_blackbox(0, NULL);
+
+    } else if (rc <= 0) {
+        pcmk__warn("%s IPC request %d failed: %s " QB_XS " rc=%d",
+                   client->server_name, header->qb.id,
+                   ((rc == 0)? "No bytes sent" : pcmk_strerror(rc)), rc);
+    }
+
+    g_string_free(iov_buffer, TRUE);
+    pcmk_free_ipc_event(iov);
+    return rc;
+}
+
 int
 crm_ipc_is_authentic_process(int sock, uid_t refuid, gid_t refgid,
                              pid_t *gotpid, uid_t *gotuid, gid_t *gotgid)
 {
-    int ret = is_ipc_provider_expected(NULL, sock, refuid, refgid,
-                                       gotpid, gotuid, gotgid);
+    int rc = is_ipc_provider_expected(NULL, sock, refuid, refgid, gotpid,
+                                      gotuid, gotgid);
 
-    /* The old function had some very odd return codes*/
-    if (ret == 0) {
-        return 1;
-    } else if (ret == pcmk_rc_ipc_unauthorized) {
-        return 0;
-    } else {
-        return pcmk_rc2legacy(ret);
+    // Strange return codes for public API backward compatibility
+    switch (rc) {
+        case pcmk_rc_ok:
+            return 1;
+
+        case pcmk_rc_ipc_unauthorized:
+            return 0;
+
+        default:
+            return pcmk_rc2legacy(rc);
     }
 }
 
@@ -1679,16 +1816,17 @@ pcmk__ipc_is_authentic_process_active(const char *name, uid_t refuid,
     struct pollfd pollfd = { 0, };
     int poll_rc;
 
-    c = qb_ipcc_connect_async(name, 0,
-                              &(pollfd.fd));
+    c = qb_ipcc_connect_async(name, 0, &pollfd.fd);
 #else
     c = qb_ipcc_connect(name, 0);
 #endif
+
     if (c == NULL) {
         pcmk__info("Could not connect to %s IPC: %s", name, strerror(errno));
         rc = pcmk_rc_ipc_unresponsive;
         goto bail;
     }
+
 #ifdef HAVE_QB_IPCC_CONNECT_ASYNC
     pollfd.events = POLLIN;
     do {
@@ -1741,8 +1879,9 @@ pcmk__ipc_is_authentic_process_active(const char *name, uid_t refuid,
     }
 
     rc = pcmk_rc_ok;
-    if ((found_uid != refuid || found_gid != refgid)
-            && strncmp(last_asked_name, name, sizeof(last_asked_name))) {
+    if (((found_uid != refuid) || (found_gid != refgid))
+        && !pcmk__str_eq(name, last_asked_name, pcmk__str_none)) {
+
         if ((found_uid == 0) && (refuid != 0)) {
             pcmk__warn("Daemon (IPC %s) runs as root, whereas the expected "
                        "credentials are %lld:%lld, hazard of violating the "

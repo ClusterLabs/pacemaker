@@ -524,12 +524,10 @@ struct pcmk__output_s {
      *       to display.
      *
      * \param[in]  prompt The prompt to display.  This is required.
-     * \param[in]  echo   If true, echo the user's input to the screen.  Set
-     *                    to false for password entry.
      * \param[out] dest   Where to store the user's response.  This is
      *                    required.
      */
-    void (*prompt) (const char *prompt, bool echo, char **dest);
+    void (*prompt) (const char *prompt, char **dest);
 };
 
 /*!
@@ -610,6 +608,8 @@ pcmk__register_format(GOptionGroup *group, const char *name,
  *                      for use outside of command line programs.
  * \param[in]     table An array of ::pcmk__supported_format_t which should
  *                      all be registered.  This array must be NULL-terminated.
+ *                      If this array is NULL, a set of default formats will be
+ *                      registered.
  *
  */
 void
@@ -730,12 +730,10 @@ pcmk__formatted_vprintf(pcmk__output_t *out, const char *format, va_list args) G
  * \brief Prompt the user for input.
  *
  * \param[in]  prompt The prompt to display
- * \param[in]  echo   If true, echo the user's input to the screen.  Set
- *                    to false for password entry.
  * \param[out] dest   Where to store the user's response.
  */
 void
-pcmk__text_prompt(const char *prompt, bool echo, char **dest);
+pcmk__text_prompt(const char *prompt, char **dest);
 
 uint8_t
 pcmk__output_get_log_level(const pcmk__output_t *out);
@@ -757,11 +755,9 @@ void pcmk__output_set_log_filter(pcmk__output_t *out, const char *file,
  *
  * \param[in,out] out  The output functions structure.
  * \param[in]     name The name of the node to be created.
- * \param[in]     ...     Name/value pairs to set as XML properties.
  */
-xmlNodePtr
-pcmk__output_xml_create_parent(pcmk__output_t *out, const char *name, ...)
-G_GNUC_NULL_TERMINATED;
+xmlNode *
+pcmk__output_xml_create_parent(pcmk__output_t *out, const char *name);
 
 /*!
  * \internal
@@ -781,11 +777,9 @@ pcmk__output_xml_add_node_copy(pcmk__output_t *out, xmlNodePtr node);
  *
  * \param[in,out] out  The output functions structure.
  * \param[in]     name The name of the node to be created.
- * \param[in]     ...     Name/value pairs to set as XML properties.
  */
-xmlNodePtr
-pcmk__output_create_xml_node(pcmk__output_t *out, const char *name, ...)
-G_GNUC_NULL_TERMINATED;
+xmlNode *
+pcmk__output_create_xml_node(pcmk__output_t *out, const char *name);
 
 /*!
  * \internal

@@ -9,29 +9,33 @@
 
 #include <crm_internal.h>
 
-#include <arpa/inet.h>
-#include <inttypes.h>                   // PRIu32
-#include <netdb.h>
-#include <netinet/in.h>
-#include <stdbool.h>
-#include <stdint.h>                     // uint32_t
-#include <sys/socket.h>
-#include <sys/types.h>                  // size_t
-#include <sys/utsname.h>
+#include <errno.h>                  // EINVAL, ENOTCONN
+#include <inttypes.h>               // PRIu32, uint32_t, int32_t
+#include <stdbool.h>                // bool, false, true
+#include <stdlib.h>                 // NULL, bsearch, free, size_t
+#include <string.h>                 // memcpy, memset, strerror, strlen
+#include <sys/types.h>              // gid_t, pid_t, time_t, uid_t
+#include <sys/uio.h>                // iovec
+#include <syslog.h>                 // LOG_INFO
+#include <time.h>                   // time
+#include <unistd.h>                 // getpid, sleep
 
-#include <bzlib.h>
-#include <corosync/corodefs.h>
-#include <corosync/corotypes.h>
-#include <corosync/hdb.h>
-#include <corosync/cpg.h>
-#include <qb/qbipc_common.h>
-#include <qb/qbipcc.h>
-#include <qb/qbutil.h>
+#include <bzlib.h>                  // BZ2_bzBuffToBuffDecompress
+#include <corosync/corotypes.h>     // CS_OK, CS_ERR_QUEUE_FULL
+#include <corosync/cpg.h>           // cpg_address, cpg_name, cpg_fd_get
+#include <glib.h>                   // g_*, gboolean, FALSE, MIN, TRUE
+#include <libxml/tree.h>            // xmlNode
+#include <qb/qblog.h>               // QB_XS, LOG_TRACE
 
+#include <crm/cluster.h>            // pcmk_cluster_t
 #include <crm/cluster/internal.h>
-#include <crm/common/ipc.h>
-#include <crm/common/mainloop.h>
-#include <crm/common/xml.h>
+#include <crm/common/internal.h>    // pcmk__err, pcmk__corosync2rc
+#include <crm/common/ipc.h>         // crm_ipc_is_authentic_process, pcmk_ipc_server
+#include <crm/common/logging.h>     // do_crm_log
+#include <crm/common/mainloop.h>    // G_PRIORITY_MEDIUM, mainloop_*
+#include <crm/common/options.h>     // PCMK_VALUE_*
+#include <crm/common/results.h>     // pcmk_rc_*, pcmk_rc_str
+#include <crm/crm.h>                // MAX_NAME, crm_system_name
 
 #include "crmcluster_private.h"
 
@@ -45,40 +49,7 @@ static bool cpg_evicted = false;
 static GList *cs_message_queue = NULL;
 static int cs_message_timer = 0;
 
-/* @COMPAT Any changes to these structs (other than renames) will break all
- * rolling upgrades, and should be avoided if possible or done at a major
- * version bump if not
- */
-
-struct pcmk__cpg_host_s {
-    uint32_t id;
-    uint32_t pid;
-    gboolean local;             // Unused but needed for compatibility
-    enum pcmk_ipc_server type;  // For logging only
-    uint32_t size;
-    char uname[MAX_NAME];
-} __attribute__ ((packed));
-
-typedef struct pcmk__cpg_host_s pcmk__cpg_host_t;
-
-struct pcmk__cpg_msg_s {
-    struct qb_ipc_response_header header __attribute__ ((aligned(8)));
-    uint32_t id;
-    gboolean is_compressed;
-
-    pcmk__cpg_host_t host;
-    pcmk__cpg_host_t sender;
-
-    uint32_t size;
-    uint32_t compressed_size;
-    /* 584 bytes */
-    char data[0];
-
-} __attribute__ ((packed));
-
-typedef struct pcmk__cpg_msg_s pcmk__cpg_msg_t;
-
-static void crm_cs_flush(gpointer data);
+static void crm_cs_flush(void *data);
 
 #define msg_data_len(msg) (msg->is_compressed?msg->compressed_size:msg->size)
 
@@ -139,18 +110,20 @@ pcmk__cpg_local_nodeid(cpg_handle_t handle)
         }
 
         // CPG provider run as root (at least in given user namespace)?
-        rv = crm_ipc_is_authentic_process(fd, (uid_t) 0, (gid_t) 0, &found_pid,
-                                          &found_uid, &found_gid);
+        rv = crm_ipc_is_authentic_process(fd, 0, 0, &found_pid, &found_uid,
+                                          &found_gid);
+
         if (rv == 0) {
             pcmk__err("CPG provider is not authentic: process %lld "
                       "(uid: %lld, gid: %lld)",
                       (long long) PCMK__SPECIAL_PID_AS_0(found_pid),
                       (long long) found_uid, (long long) found_gid);
             goto bail;
+        }
 
-        } else if (rv < 0) {
+        if (rv < 0) {
             pcmk__err("Could not verify authenticity of CPG provider: %s (%d)",
-                      strerror(-rv), -rv);
+                      pcmk_strerror(rv), rv);
             goto bail;
         }
     }
@@ -181,14 +154,14 @@ bail:
  *
  * \param[in] data  CPG handle
  *
- * \return FALSE (to indicate to glib that timer should not be removed)
+ * \return \c G_SOURCE_REMOVE (to destroy the timeout that triggered this call)
  */
 static gboolean
-crm_cs_flush_cb(gpointer data)
+crm_cs_flush_cb(void *data)
 {
     cs_message_timer = 0;
     crm_cs_flush(data);
-    return FALSE;
+    return G_SOURCE_REMOVE;
 }
 
 // Send no more than this many CPG messages in one flush
@@ -201,10 +174,10 @@ crm_cs_flush_cb(gpointer data)
  * \param[in] data   CPG handle
  */
 static void
-crm_cs_flush(gpointer data)
+crm_cs_flush(void *data)
 {
     unsigned int sent = 0;
-    guint queue_len = 0;
+    unsigned int queue_len = 0;
     cs_error_t rc = 0;
     cpg_handle_t *handle = (cpg_handle_t *) data;
 
@@ -253,7 +226,7 @@ crm_cs_flush(gpointer data)
         uint32_t delay_ms = 100;
         if (rc != CS_OK) {
             /* Proportionally more if sending failed but cap at 1s */
-            delay_ms = QB_MIN(1000, CS_SEND_MAX + (10 * queue_len));
+            delay_ms = MIN(1000, CS_SEND_MAX + (10 * queue_len));
         }
         cs_message_timer = pcmk__create_timer(delay_ms, crm_cs_flush_cb, data);
     }
@@ -268,7 +241,7 @@ crm_cs_flush(gpointer data)
  * \return 0 on success, -1 on error (per mainloop_io_t interface)
  */
 static int
-pcmk_cpg_dispatch(gpointer user_data)
+pcmk_cpg_dispatch(void *user_data)
 {
     cs_error_t rc = CS_OK;
     pcmk_cluster_t *cluster = (pcmk_cluster_t *) user_data;
@@ -319,10 +292,10 @@ check_message_sanity(const pcmk__cpg_msg_t *msg)
         pcmk__err("%sCPG message %d from %s invalid: Claimed size of %d bytes "
                   "is too small " QB_XS " from %s[%u] to %s@%s",
                   (msg->is_compressed? "Compressed " : ""),
-                  msg->id, ais_dest(&(msg->sender)),
+                  msg->id, ais_dest(&msg->sender),
                   (int) msg->header.size,
                   msg_type2text(msg->sender.type), msg->sender.pid,
-                  msg_type2text(msg->host.type), ais_dest(&(msg->host)));
+                  msg_type2text(msg->host.type), ais_dest(&msg->host));
         return false;
     }
 
@@ -330,10 +303,10 @@ check_message_sanity(const pcmk__cpg_msg_t *msg)
         pcmk__err("%sCPG message %d from %s invalid: Sender indicated error %d "
                   QB_XS " from %s[%u] to %s@%s",
                   (msg->is_compressed? "Compressed " : ""),
-                  msg->id, ais_dest(&(msg->sender)),
+                  msg->id, ais_dest(&msg->sender),
                   msg->header.error,
                   msg_type2text(msg->sender.type), msg->sender.pid,
-                  msg_type2text(msg->host.type), ais_dest(&(msg->host)));
+                  msg_type2text(msg->host.type), ais_dest(&msg->host));
         return false;
     }
 
@@ -342,10 +315,10 @@ check_message_sanity(const pcmk__cpg_msg_t *msg)
                   "inconsistent with payload size %d "
                   QB_XS " from %s[%u] to %s@%s",
                   (msg->is_compressed? "Compressed " : ""),
-                  msg->id, ais_dest(&(msg->sender)),
+                  msg->id, ais_dest(&msg->sender),
                   (int) msg->header.size, (int) msg_data_len(msg),
                   msg_type2text(msg->sender.type), msg->sender.pid,
-                  msg_type2text(msg->host.type), ais_dest(&(msg->host)));
+                  msg_type2text(msg->host.type), ais_dest(&msg->host));
         return false;
     }
 
@@ -357,9 +330,9 @@ check_message_sanity(const pcmk__cpg_msg_t *msg)
          || (msg->data[msg->size - 1] != '\0'))) {
         pcmk__err("CPG message %d from %s invalid: Payload does not end at "
                   "byte %" PRIu32 " " QB_XS " from %s[%u] to %s@%s",
-                  msg->id, ais_dest(&(msg->sender)), msg->size,
+                  msg->id, ais_dest(&msg->sender), msg->size,
                   msg_type2text(msg->sender.type), msg->sender.pid,
-                  msg_type2text(msg->host.type), ais_dest(&(msg->host)));
+                  msg_type2text(msg->host.type), ais_dest(&msg->host));
         return false;
     }
 
@@ -367,21 +340,36 @@ check_message_sanity(const pcmk__cpg_msg_t *msg)
                 (int) msg->header.size,
                 (msg->is_compressed? "compressed " : ""), msg->id,
                 msg_type2text(msg->sender.type), msg->sender.pid,
-                ais_dest(&(msg->sender)),
-                msg_type2text(msg->host.type), ais_dest(&(msg->host)));
+                ais_dest(&msg->sender),
+                msg_type2text(msg->host.type), ais_dest(&msg->host));
     return true;
+}
+
+static size_t
+truncate_peer_name(size_t cur_len, const char *name)
+{
+    if (cur_len >= MAX_NAME) {
+        pcmk__warn("Peer name '%s' is longer than max allowed %d chars and "
+                   "will be truncated",
+                   name, MAX_NAME - 1);
+        return MAX_NAME - 1;
+    }
+
+    return cur_len;
 }
 
 /*!
  * \internal
  * \brief Extract text data from a Corosync CPG message
  *
- * \param[in]     handle     CPG connection (to get local node ID if not known)
- * \param[in]     sender_id  Corosync ID of node that sent message
- * \param[in]     pid        Process ID of message sender (for logging only)
- * \param[in,out] content    CPG message
- * \param[out]    from       If not \c NULL, will be set to sender uname
- *                           (valid for the lifetime of \p content)
+ * \param[in]     handle       CPG connection (to get local node ID if not
+ *                             known)
+ * \param[in]     sender_id    Corosync ID of node that sent message
+ * \param[in]     pid          Process ID of message sender (for logging only)
+ * \param[in,out] content      CPG message
+ * \param[in]     content_len  Size of \p content as delivered by Corosync
+ * \param[out]    from         If not \c NULL, will be set to sender uname
+ *                             (valid for the lifetime of \p content)
  *
  * \return Newly allocated string with message data, or NULL for errors and
  *         messages not intended for the local node
@@ -390,7 +378,7 @@ check_message_sanity(const pcmk__cpg_msg_t *msg)
  */
 char *
 pcmk__cpg_message_data(cpg_handle_t handle, uint32_t sender_id, uint32_t pid,
-                       void *content, const char **from)
+                       void *content, size_t content_len, const char **from)
 {
     char *data = NULL;
     pcmk__cpg_msg_t *msg = content;
@@ -398,6 +386,29 @@ pcmk__cpg_message_data(cpg_handle_t handle, uint32_t sender_id, uint32_t pid,
     if (from != NULL) {
         *from = NULL;
     }
+
+    /* Corosync hands us whatever a peer sent, which may be malformed (due to a
+     * buggy or malicious sender, or a struct mismatch during a rolling
+     * upgrade). Make sure the delivered message is at least as large as the
+     * fixed-size header and that its size matches what header.size claims
+     * (the sender always sends exactly header.size bytes), before
+     * dereferencing any other field. Otherwise a short message leads to an
+     * out-of-bounds read.
+     */
+    if ((content_len < sizeof(pcmk__cpg_msg_t))
+        || (content_len != (size_t) msg->header.size)) {
+        pcmk__warn("Ignoring %zu-byte CPG message from node %" PRIu32 " PID %"
+                   PRIu32 ": truncated or inconsistent size",
+                   content_len, sender_id, pid);
+        return NULL;
+    }
+
+    /* The uname fields are fixed-size buffers that a peer is expected to
+     * null-terminate, but a malformed message might not, so terminate them
+     * before they are used as strings (for example, by pcmk__get_node()).
+     */
+    msg->host.uname[sizeof(msg->host.uname) - 1] = '\0';
+    msg->sender.uname[sizeof(msg->sender.uname) - 1] = '\0';
 
     if (handle != 0) {
         uint32_t local_nodeid = pcmk__cpg_local_nodeid(handle);
@@ -440,12 +451,14 @@ pcmk__cpg_message_data(cpg_handle_t handle, uint32_t sender_id, uint32_t pid,
                             " but its name is unknown",
                             sender_id);
             } else {
-                pcmk__debug("Updating name of CPG message sender with ID %" PRIu32
-                            " to %s",
-                            sender_id, peer->name);
-                msg->sender.size = strlen(peer->name);
+                msg->sender.size = truncate_peer_name(strlen(peer->name),
+                                                      peer->name);
                 memset(msg->sender.uname, 0, MAX_NAME);
                 memcpy(msg->sender.uname, peer->name, msg->sender.size);
+
+                pcmk__debug("Updating name of CPG message sender with ID %" PRIu32
+                            " to %s",
+                            sender_id, msg->sender.uname);
             }
         }
     }
@@ -477,7 +490,7 @@ pcmk__cpg_message_data(cpg_handle_t handle, uint32_t sender_id, uint32_t pid,
             free(uncompressed);
             pcmk__warn("Ignoring compressed CPG message %d from %s (ID %" PRIu32
                        " PID %" PRIu32 "): %s",
-                       msg->id, ais_dest(&(msg->sender)), sender_id, pid,
+                       msg->id, ais_dest(&msg->sender), sender_id, pid,
                        pcmk_rc_str(rc));
             return NULL;
         }
@@ -490,7 +503,7 @@ pcmk__cpg_message_data(cpg_handle_t handle, uint32_t sender_id, uint32_t pid,
     pcmk__trace("Received %sCPG message %d from %s (ID %" PRIu32
                 " PID %" PRIu32 "): %.40s...",
                 (msg->is_compressed? "compressed " : ""),
-                msg->id, ais_dest(&(msg->sender)), sender_id, pid, msg->data);
+                msg->id, ais_dest(&msg->sender), sender_id, pid, msg->data);
     return data;
 }
 
@@ -834,17 +847,21 @@ pcmk__cpg_connect(pcmk_cluster_t *cluster)
     }
 
     /* CPG provider run as root (in given user namespace, anyway)? */
-    if (!(rv = crm_ipc_is_authentic_process(fd, (uid_t) 0,(gid_t) 0, &found_pid,
-                                            &found_uid, &found_gid))) {
+    rv = crm_ipc_is_authentic_process(fd, 0, 0, &found_pid, &found_uid,
+                                      &found_gid);
+
+    if (rv == 0) {
         pcmk__err("CPG provider is not authentic: process %lld "
                   "(uid: %lld, gid: %lld)",
                   (long long) PCMK__SPECIAL_PID_AS_0(found_pid),
                   (long long) found_uid, (long long) found_gid);
         rc = CS_ERR_ACCESS;
         goto bail;
-    } else if (rv < 0) {
+    }
+
+    if (rv < 0) {
         pcmk__err("Could not verify authenticity of CPG provider: %s (%d)",
-                  strerror(-rv), -rv);
+                  pcmk_strerror(rv), rv);
         rc = CS_ERR_ACCESS;
         goto bail;
     }
@@ -926,8 +943,6 @@ send_cpg_text(const char *data, const pcmk__node_status_t *node,
 
     if (local_name == NULL) {
         local_name = pcmk__cluster_local_node_name();
-    }
-    if ((local_name_len == 0) && (local_name != NULL)) {
         local_name_len = strlen(local_name);
     }
 
@@ -949,10 +964,9 @@ send_cpg_text(const char *data, const pcmk__node_status_t *node,
 
     if (node != NULL) {
         if (node->name != NULL) {
-            target = pcmk__str_copy(node->name);
-            msg->host.size = strlen(node->name);
-            memset(msg->host.uname, 0, MAX_NAME);
+            msg->host.size = truncate_peer_name(strlen(node->name), node->name);
             memcpy(msg->host.uname, node->name, msg->host.size);
+            target = pcmk__str_copy(msg->host.uname);
 
         } else {
             target = pcmk__assert_asprintf("%" PRIu32, node->cluster_layer_id);
@@ -966,12 +980,9 @@ send_cpg_text(const char *data, const pcmk__node_status_t *node,
     msg->sender.id = 0;
     msg->sender.type = pcmk__parse_server(crm_system_name);
     msg->sender.pid = local_pid;
-    msg->sender.size = local_name_len;
-    memset(msg->sender.uname, 0, MAX_NAME);
+    msg->sender.size = truncate_peer_name(local_name_len, local_name);
 
-    if ((local_name != NULL) && (msg->sender.size != 0)) {
-        memcpy(msg->sender.uname, local_name, msg->sender.size);
-    }
+    memcpy(msg->sender.uname, local_name, msg->sender.size);
 
     msg->size = 1 + strlen(data);
     msg->header.size = sizeof(pcmk__cpg_msg_t) + msg->size;
@@ -982,11 +993,9 @@ send_cpg_text(const char *data, const pcmk__node_status_t *node,
 
     } else {
         char *compressed = NULL;
-        unsigned int new_size = 0;
+        size_t new_size = 0;
 
-        if (pcmk__compress(data, (unsigned int) msg->size, 0, &compressed,
-                           &new_size) == pcmk_rc_ok) {
-
+        if (pcmk__compress(data, msg->size, &compressed, &new_size) == pcmk_rc_ok) {
             msg->header.size = sizeof(pcmk__cpg_msg_t) + new_size;
             msg = pcmk__realloc(msg, msg->header.size);
             memcpy(msg->data, compressed, new_size);

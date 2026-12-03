@@ -186,7 +186,7 @@ pcmk__on_fail_text(enum pcmk__on_fail on_fail)
  * \param[in,out] user_data  Action object to free
  */
 void
-pcmk__free_action(gpointer user_data)
+pcmk__free_action(void *user_data)
 {
     pcmk_action_t *action = user_data;
 
@@ -220,14 +220,14 @@ pcmk__free_action(gpointer user_data)
  *       The caller is responsible for freeing the result with free().
  */
 char *
-pcmk__op_key(const char *rsc_id, const char *op_type, guint interval_ms)
+pcmk__op_key(const char *rsc_id, const char *op_type, unsigned int interval_ms)
 {
     pcmk__assert((rsc_id != NULL) && (op_type != NULL));
     return pcmk__assert_asprintf(PCMK__OP_FMT, rsc_id, op_type, interval_ms);
 }
 
 static inline gboolean
-convert_interval(const char *s, guint *interval_ms)
+convert_interval(const char *s, unsigned int *interval_ms)
 {
     unsigned long l;
 
@@ -238,7 +238,7 @@ convert_interval(const char *s, guint *interval_ms)
         return FALSE;
     }
 
-    *interval_ms = (guint) l;
+    *interval_ms = (unsigned int) l;
     return TRUE;
 }
 
@@ -264,7 +264,8 @@ match_before(const char *key, size_t position, const char **matches)
             const size_t possible = position - match_len - 1;
 
             if ((key[possible] == '_')
-                && (strncmp(key + possible + 1, matches[i], match_len) == 0)) {
+                && g_str_has_prefix(key + possible + 1, matches[i])) {
+
                 return possible;
             }
         }
@@ -273,9 +274,10 @@ match_before(const char *key, size_t position, const char **matches)
 }
 
 gboolean
-parse_op_key(const char *key, char **rsc_id, char **op_type, guint *interval_ms)
+parse_op_key(const char *key, char **rsc_id, char **op_type,
+             unsigned int *interval_ms)
 {
-    guint local_interval_ms = 0;
+    unsigned int local_interval_ms = 0;
     const size_t key_len = (key == NULL)? 0 : strlen(key);
 
     // Operation keys must be formatted as RSC_ACTION_INTERVAL
@@ -386,44 +388,62 @@ pcmk__notify_key(const char *rsc_id, const char *notify_type,
  *       for freeing the memory for *uuid using free().
  */
 gboolean
-decode_transition_magic(const char *magic, char **uuid, int *transition_id, int *action_id,
-                        int *op_status, int *op_rc, int *target_rc)
+decode_transition_magic(const char *magic, char **uuid, int *transition_id,
+                        int *action_id, int *op_status, int *op_rc,
+                        int *target_rc)
 {
-    int res = 0;
-    char *key = NULL;
-    gboolean result = TRUE;
-    int local_op_status = -1;
-    int local_op_rc = -1;
+    GRegex *regex = NULL;
+    GMatchInfo *match_info = NULL;
+    char **matches = NULL;
 
-    CRM_CHECK(magic != NULL, return FALSE);
+    long long status_ll = 0;
+    long long rc_ll = 0;
+    bool result = false;
 
-#ifdef HAVE_SSCANF_M
-    res = sscanf(magic, "%d:%d;%ms", &local_op_status, &local_op_rc, &key);
-#else
-    // magic must have >=4 other characters
-    key = pcmk__assert_alloc(strlen(magic) - 3, sizeof(char));
-    res = sscanf(magic, "%d:%d;%s", &local_op_status, &local_op_rc, key);
-#endif
-    if (res == EOF) {
-        pcmk__err("Could not decode transition information '%s': %s", magic,
-                  pcmk_rc_str(errno));
-        result = FALSE;
-    } else if (res < 3) {
-        pcmk__warn("Transition information '%s' incomplete (%d of 3 expected "
-                   "items)",
-                   magic, res);
-        result = FALSE;
-    } else {
-        if (op_status) {
-            *op_status = local_op_status;
-        }
-        if (op_rc) {
-            *op_rc = local_op_rc;
-        }
-        result = decode_transition_key(key, uuid, transition_id, action_id,
-                                       target_rc);
+    CRM_CHECK(magic != NULL, goto done);
+
+    regex = g_regex_new("^(-?\\d+):(-?\\d+);(.*)$", 0, 0, NULL);
+    pcmk__assert(regex != NULL);
+
+    if (!g_regex_match(regex, magic, 0, &match_info)) {
+        pcmk__err("Could not decode transition information '%s': does not "
+                  "match pattern 'STATUS:RC;KEY'", magic);
+        goto done;
     }
-    free(key);
+
+    matches = g_match_info_fetch_all(match_info);
+
+    if ((pcmk__scan_ll(matches[1], &status_ll, 0) != pcmk_rc_ok)
+        || (status_ll < INT_MIN) || (status_ll > INT_MAX)) {
+
+        pcmk__err("Could not decode transition information '%s': op status "
+                  "'%s' is not a valid int", magic, matches[1]);
+        goto done;
+    }
+
+    if ((pcmk__scan_ll(matches[2], &rc_ll, 0) != pcmk_rc_ok)
+        || (rc_ll < INT_MIN) || (rc_ll > INT_MAX)) {
+
+        pcmk__err("Could not decode transition information '%s': op rc '%s' is "
+                  "not a valid int", magic, matches[2]);
+        goto done;
+    }
+
+    if (op_status != NULL) {
+        *op_status = status_ll;
+    }
+
+    if (op_rc != NULL) {
+        *op_rc = rc_ll;
+    }
+
+    result = decode_transition_key(matches[3], uuid, transition_id, action_id,
+                                   target_rc);
+
+done:
+    g_regex_unref(regex);
+    g_match_info_unref(match_info);
+    g_strfreev(matches);
     return result;
 }
 
@@ -508,9 +528,9 @@ rsc_op_expected_rc(const lrmd_event_data_t *op)
 }
 
 gboolean
-did_rsc_op_fail(lrmd_event_data_t * op, int target_rc)
+did_rsc_op_fail(const lrmd_event_data_t *event, int target_rc)
 {
-    switch (op->op_status) {
+    switch (event->op_status) {
         case PCMK_EXEC_CANCELLED:
         case PCMK_EXEC_PENDING:
             return FALSE;
@@ -525,7 +545,7 @@ did_rsc_op_fail(lrmd_event_data_t * op, int target_rc)
             return TRUE;
 
         default:
-            if (target_rc != op->rc) {
+            if (target_rc != event->rc) {
                 return TRUE;
             }
     }

@@ -19,7 +19,7 @@
 #include <sys/wait.h>           // WEXITSTATUS
 #include <unistd.h>             // geteuid
 
-#include <glib.h>
+#include <glib.h>               // gboolean, gchar, g_*, FALSE, G*, TRUE
 #include <libxml/tree.h>        // xmlNode, xmlNodeGetContent
 #include <libxml/xmlmemory.h>   // xmlFree
 #include <libxml/xmlstring.h>   // xmlChar
@@ -62,7 +62,7 @@ static GOptionEntry entries[] = {
  *
  * \note On error, \p out->err() will be called to record stderr of the process
  */
-typedef int (*rsh_fn_t)(pcmk__output_t *out, gchar **nodes, char **argv);
+typedef int (*rsh_fn_t)(pcmk__output_t *out, char **nodes, char **argv);
 
 /*!
  * \internal
@@ -82,7 +82,7 @@ typedef int (*rsh_fn_t)(pcmk__output_t *out, gchar **nodes, char **argv);
  *
  * \note On error, \p out->err() will be called to record stderr of the process
  */
-typedef int (*rcp_fn_t)(pcmk__output_t *out, gchar **nodes, const char *to,
+typedef int (*rcp_fn_t)(pcmk__output_t *out, char **nodes, const char *to,
                         const char *from);
 
 struct subcommand_entry {
@@ -113,7 +113,7 @@ run_cmdline(pcmk__output_t *out, char **argv, char **standard_out)
     GError *error = NULL;
     gchar *sout = NULL;
     gchar *serr = NULL;
-    gint status;
+    int status;
 
     /* A failure here is a failure starting the program (for example, it doesn't
      * exist on the $PATH), not that it ran but exited with an error code.
@@ -150,7 +150,7 @@ done:
 }
 
 static int
-pssh(pcmk__output_t *out, gchar **nodes, char **cmd)
+pssh(pcmk__output_t *out, char **nodes, char **cmd)
 {
     int rc = pcmk_rc_ok;
     int cmd_len = g_strv_length(cmd);
@@ -174,12 +174,11 @@ pssh(pcmk__output_t *out, gchar **nodes, char **cmd)
 
     rc = run_cmdline(out, argv, NULL);
     g_strfreev(argv);
-
     return rc;
 }
 
 static int
-pdsh(pcmk__output_t *out, gchar **nodes, char **cmd)
+pdsh(pcmk__output_t *out, char **nodes, char **cmd)
 {
     int rc = pcmk_rc_ok;
     int cmd_len = g_strv_length(cmd);
@@ -205,13 +204,13 @@ pdsh(pcmk__output_t *out, gchar **nodes, char **cmd)
 }
 
 static int
-ssh(pcmk__output_t *out, gchar **nodes, char **cmd)
+ssh(pcmk__output_t *out, char **nodes, char **cmd)
 {
     int cmd_len = g_strv_length(cmd);
     int total_len = 5 + cmd_len + 1;
     int rc = pcmk_rc_ok;
 
-    for (gchar **node = nodes; *node != NULL; node++) {
+    for (char **node = nodes; *node != NULL; node++) {
         gchar **argv = g_new0(gchar *, total_len);
 
         argv[0] = g_strdup("ssh");
@@ -236,7 +235,7 @@ ssh(pcmk__output_t *out, gchar **nodes, char **cmd)
 }
 
 static int
-pscp(pcmk__output_t *out, gchar **nodes, const char *to, const char *from)
+pscp(pcmk__output_t *out, char **nodes, const char *to, const char *from)
 {
     int rc = pcmk_rc_ok;
     gchar **argv = g_new0(gchar *, 11);
@@ -254,12 +253,13 @@ pscp(pcmk__output_t *out, gchar **nodes, const char *to, const char *from)
 
     rc = run_cmdline(out, argv, NULL);
 
+    // cppcheck-suppress mismatchAllocDealloc
     g_strfreev(argv);
     return rc;
 }
 
 static int
-pdcp(pcmk__output_t *out, gchar **nodes, const char *to, const char *from)
+pdcp(pcmk__output_t *out, char **nodes, const char *to, const char *from)
 {
     int rc = pcmk_rc_ok;
     gchar **argv = g_new0(gchar *, 8);
@@ -276,16 +276,17 @@ pdcp(pcmk__output_t *out, gchar **nodes, const char *to, const char *from)
     rc = run_cmdline(out, argv, NULL);
     unsetenv("PDSH_SSH_ARGS_APPEND");
 
+    // cppcheck-suppress mismatchAllocDealloc
     g_strfreev(argv);
     return rc;
 }
 
 static int
-scp(pcmk__output_t *out, gchar **nodes, const char *to, const char *from)
+scp(pcmk__output_t *out, char **nodes, const char *to, const char *from)
 {
     int rc = pcmk_rc_ok;
 
-    for (gchar **node = nodes; *node != NULL; node++) {
+    for (char **node = nodes; *node != NULL; node++) {
         gchar **argv = g_new0(gchar *, 7);
 
         argv[0] = g_strdup("scp");
@@ -414,7 +415,7 @@ get_live_peers(pcmk__output_t *out)
 
     /* Get the local node name if possible. */
     if (cib->variant != cib_file) {
-        rc = pcmk__query_node_name(out, 0, &(nd.local_node), 0);
+        rc = pcmk__query_node_name(out, 0, &nd.local_node, 0);
         if (rc != pcmk_rc_ok) {
             out->err(out, "Could not get local node name");
             goto done;
@@ -723,6 +724,7 @@ local_files_remove(pcmk__output_t *out, rsh_fn_t rsh_fn, rcp_fn_t rcp_fn,
     }
 
     free(lf_file);
+    // cppcheck-suppress mismatchAllocDealloc
     g_strfreev(argv);
     return rc;
 }
@@ -1097,13 +1099,6 @@ tools_installed(pcmk__output_t *out, rsh_fn_t *rsh_fn, rcp_fn_t *rcp_fn,
     return false;
 }
 
-static pcmk__supported_format_t formats[] = {
-    PCMK__SUPPORTED_FORMAT_NONE,
-    PCMK__SUPPORTED_FORMAT_TEXT,
-    PCMK__SUPPORTED_FORMAT_XML,
-    { NULL, NULL, NULL }
-};
-
 static GOptionContext *
 build_arg_context(pcmk__common_args_t *args, GOptionGroup **group) {
     const char *desc = NULL;
@@ -1202,7 +1197,7 @@ main(int argc, char **argv)
     // Load locale information for the local host from the environment
     setlocale(LC_ALL, "");
 
-    pcmk__register_formats(output_group, formats);
+    pcmk__register_formats(output_group, NULL);
     if (!g_option_context_parse_strv(context, &processed_args, &error)) {
         exit_code = CRM_EX_USAGE;
         goto done;
@@ -1236,7 +1231,7 @@ main(int argc, char **argv)
     }
 
     /* Traverse the subcommand table looking for a match. */
-    for (int i = 0; i < PCMK__NELEM(subcommand_table); i++) {
+    for (int i = 0; i < G_N_ELEMENTS(subcommand_table); i++) {
         cmd = subcommand_table[i];
 
         if (!pcmk__str_eq(remainder[0], cmd.name, pcmk__str_none)) {

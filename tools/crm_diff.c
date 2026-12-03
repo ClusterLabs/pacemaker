@@ -1,5 +1,5 @@
 /*
- * Copyright 2005-2025 the Pacemaker project contributors
+ * Copyright 2005-2026 the Pacemaker project contributors
  *
  * The version control history for this file may have further details.
  *
@@ -13,7 +13,7 @@
 #include <stdio.h>          // NULL, printf(), etc.
 #include <stdlib.h>         // free()
 
-#include <glib.h>           // GOption, etc.
+#include <glib.h>           // gboolean, gchar, g_*, G*, TRUE
 #include <libxml/tree.h>    // xmlNode
 
 #include <crm/common/xml.h> // xml_{create,apply}_patchset()
@@ -35,7 +35,7 @@ struct {
 } options;
 
 static gboolean
-patch_cb(const gchar *option_name, const gchar *optarg, gpointer data,
+patch_cb(const char *option_name, const char *optarg, void *data,
          GError **error)
 {
     options.patch = true;
@@ -156,7 +156,7 @@ generate_patch(pcmk__output_t *out, xmlNode *source, xmlNode *target,
      * it isn't detected as a change.
      */
     if (no_version) {
-        for (int i = 0; i < PCMK__NELEM(vfields); i++) {
+        for (int i = 0; i < G_N_ELEMENTS(vfields); i++) {
             pcmk__xe_set(target, vfields[i], pcmk__xe_get(source, vfields[i]));
         }
     }

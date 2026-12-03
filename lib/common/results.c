@@ -16,6 +16,8 @@
 #include <string.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+
+#include <glib.h>                   // gboolean, g_clear_pointer, G_*, TRUE
 #include <qb/qbdefs.h>
 
 #include <crm/common/mainloop.h>
@@ -122,19 +124,19 @@ pcmk__result_bounds(enum pcmk_result_type type, int *lower, int *upper)
  * \param[in] function          Function making the assertion
  * \param[in] line              Line of file making the assertion
  * \param[in] assert_condition  String representation of assertion
+ * \param[in] fatal             Is this a fatal assertion?
  */
 static void
 log_assertion_as(const char *file, const char *function, int line,
-                 const char *assert_condition)
+                 const char *assert_condition, bool fatal)
 {
     if (!pcmk__is_daemon) {
         crm_enable_stderr(TRUE); // Make sure command-line user sees message
     }
-    pcmk__err("%s: Triggered fatal assertion at %s:%d : %s", function, file,
-              line, assert_condition);
+    pcmk__err("%s: Triggered %sfatal assertion at %s:%d : %s", function,
+              (fatal ? "" : "non-"), file, line, assert_condition);
 }
 
-/* coverity[+kill] */
 /*!
  * \internal
  * \brief Log a failed assertion and abort
@@ -150,11 +152,10 @@ _Noreturn void
 pcmk__abort_as(const char *file, const char *function, int line,
                const char *assert_condition)
 {
-    log_assertion_as(file, function, line, assert_condition);
+    log_assertion_as(file, function, line, assert_condition, true);
     abort();
 }
 
-/* coverity[+kill] */
 /*!
  * \internal
  * \brief Handle a failed assertion
@@ -212,7 +213,6 @@ fail_assert_as(const char *file, const char *function, int line,
     }
 }
 
-/* coverity[+kill] */
 void
 crm_abort(const char *file, const char *function, int line,
           const char *assert_condition, gboolean do_core, gboolean do_fork)
@@ -222,7 +222,7 @@ crm_abort(const char *file, const char *function, int line,
     } else if (do_core) {
         fail_assert_as(file, function, line, assert_condition);
     } else {
-        log_assertion_as(file, function, line, assert_condition);
+        log_assertion_as(file, function, line, assert_condition, false);
     }
 }
 
@@ -454,7 +454,7 @@ static const struct pcmk__rc_info {
  * These represent Pacemaker-custom error codes. The count does not include
  * positive system error numbers, nor does it include \c pcmk_rc_ok (success).
  */
-const size_t pcmk__n_rc = PCMK__NELEM(pcmk__rcs);
+const size_t pcmk__n_rc = G_N_ELEMENTS(pcmk__rcs);
 
 /*!
  * \brief Get a return code constant name as a string
@@ -1209,11 +1209,7 @@ pcmk__set_result(pcmk__action_result_t *result, int exit_status,
 
     result->exit_status = exit_status;
     result->execution_status = exec_status;
-
-    if (!pcmk__str_eq(result->exit_reason, exit_reason, pcmk__str_none)) {
-        free(result->exit_reason);
-        result->exit_reason = (exit_reason == NULL)? NULL : strdup(exit_reason);
-    }
+    pcmk__str_update(&result->exit_reason, exit_reason);
 }
 
 
@@ -1257,33 +1253,6 @@ pcmk__format_result(pcmk__action_result_t *result, int exit_status,
 
 /*!
  * \internal
- * \brief Set the output of an action
- *
- * \param[out] result         Action result to set output for
- * \param[in]  out            Action output to set (must be dynamically
- *                            allocated)
- * \param[in]  err            Action error output to set (must be dynamically
- *                            allocated)
- *
- * \note \p result will take ownership of \p out and \p err, so the caller
- *       should not free them.
- */
-void
-pcmk__set_result_output(pcmk__action_result_t *result, char *out, char *err)
-{
-    if (result == NULL) {
-        return;
-    }
-
-    free(result->action_stdout);
-    result->action_stdout = out;
-
-    free(result->action_stderr);
-    result->action_stderr = err;
-}
-
-/*!
- * \internal
  * \brief Clear a result's exit reason, output, and error output
  *
  * \param[in,out] result  Result to reset
@@ -1314,6 +1283,20 @@ pcmk__copy_result(const pcmk__action_result_t *src, pcmk__action_result_t *dst)
     dst->exit_status = src->exit_status;
     dst->execution_status = src->execution_status;
     dst->exit_reason = pcmk__str_copy(src->exit_reason);
+
+    /* Even with our custom function model and macro suppression for
+     * g_clear_pointer(), Coverity fails to identify pcmk__reset_result() as the
+     * deallocator of pcmk__action_result_t. Instead, it thinks
+     * pcmk__format_result() is the deallocator. The issue is definitely with
+     * Coverity misunderstanding g_clear_pointer(), because it identifies
+     * pcmk__reset_result() correctly if we call free() and set the fields to
+     * NULL directly. There is an issue filed with Black Duck (Coverity vendor):
+     * case 03702994.
+     */
+
+    // coverity[INCOMPLETE_DEALLOCATOR : FALSE]
     dst->action_stdout = pcmk__str_copy(src->action_stdout);
+
+    // coverity[INCOMPLETE_DEALLOCATOR : FALSE]
     dst->action_stderr = pcmk__str_copy(src->action_stderr);
 }

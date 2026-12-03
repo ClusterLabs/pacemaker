@@ -27,8 +27,8 @@
 
 static GHashTable *cib_op_callback_table = NULL;
 
-static gint
-ciblib_GCompareFunc(gconstpointer a, gconstpointer b)
+static int
+ciblib_GCompareFunc(const void *a, const void *b)
 {
     int rc = 0;
     const cib_notify_client_t *a_client = a;
@@ -152,7 +152,7 @@ cib_client_del_notify_callback(cib_t *cib, const char *event,
 }
 
 static gboolean
-cib_async_timeout_handler(gpointer data)
+cib_async_timeout_handler(void *data)
 {
     struct timer_rec_s *timer = data;
 
@@ -281,6 +281,7 @@ cib_client_upgrade(cib_t * cib, int call_options)
                            NULL, call_options, cib->user);
 }
 
+// @COMPAT cib_api_operations_t:sync is deprecated since 3.1.0
 static int
 cib_client_sync(cib_t * cib, const char *section, int call_options)
 {
@@ -412,11 +413,11 @@ cib_client_fetch_schemas(cib_t *cib, xmlNode **output_data, const char *after_ve
 static void
 cib_client_set_user(cib_t *cib, const char *user)
 {
-    pcmk__str_update(&(cib->user), user);
+    pcmk__str_update(&cib->user, user);
 }
 
 static void
-cib_destroy_op_callback(gpointer data)
+cib_destroy_op_callback(void *data)
 {
     cib_callback_client_t *blob = data;
 
@@ -606,11 +607,7 @@ cib_new_variant(void)
 {
     cib_t *new_cib = NULL;
 
-    new_cib = calloc(1, sizeof(cib_t));
-
-    if (new_cib == NULL) {
-        return NULL;
-    }
+    new_cib = pcmk__assert_alloc(1, sizeof(cib_t));
 
     remove_cib_op_callback(0, TRUE); /* remove all */
 
@@ -623,12 +620,7 @@ cib_new_variant(void)
     new_cib->notify_list = NULL;
 
     /* the rest will get filled in by the variant constructor */
-    new_cib->cmds = calloc(1, sizeof(cib_api_operations_t));
-
-    if (new_cib->cmds == NULL) {
-        free(new_cib);
-        return NULL;
-    }
+    new_cib->cmds = pcmk__assert_alloc(1, sizeof(cib_api_operations_t));
 
     new_cib->cmds->add_notify_callback = cib_client_add_notify_callback;
     new_cib->cmds->del_notify_callback = cib_client_del_notify_callback;
@@ -730,7 +722,7 @@ num_cib_op_callbacks(void)
 }
 
 static void
-cib_dump_pending_op(gpointer key, gpointer value, gpointer user_data)
+cib_dump_pending_op(void *key, void *value, void *user_data)
 {
     int call = GPOINTER_TO_INT(key);
     cib_callback_client_t *blob = value;

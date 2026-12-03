@@ -9,10 +9,9 @@ import time
 import traceback
 
 from pacemaker.exitstatus import ExitStatus
-from pacemaker._cts.environment import EnvFactory
 from pacemaker._cts.input import should_continue
 from pacemaker._cts import logging
-from pacemaker._cts.remote import RemoteFactory
+from pacemaker._cts.remote import RemoteExec
 
 
 class CtsLab:
@@ -33,7 +32,7 @@ class CtsLab:
     to the tests through this mechanism.
     """
 
-    def __init__(self, args=None):
+    def __init__(self, env):
         """
         Create a new CtsLab instance.
 
@@ -43,9 +42,9 @@ class CtsLab:
         behavior.
 
         Arguments:
-        args -- A list of command line parameters, minus the program name.
+        env -- An Environment instance
         """
-        self._env = EnvFactory().getInstance(args)
+        self._env = env
 
     def dump(self):
         """Print the current environment."""
@@ -53,22 +52,14 @@ class CtsLab:
 
     def __contains__(self, key):
         """Return True if the given environment key exists."""
-        # pylint gets confused because of EnvFactory here.
-        # pylint: disable=unsupported-membership-test
         return key in self._env
 
     def __getitem__(self, key):
         """Return the given environment key, or raise KeyError if it does not exist."""
-        # Throughout this file, pylint has trouble understanding that EnvFactory
-        # and RemoteFactory are singleton instances that can be treated as callable
-        # and subscriptable objects.  Various warnings are disabled because of this.
-        # See also a comment about self._rsh in environment.py.
-        # pylint: disable=unsubscriptable-object
         return self._env[key]
 
     def __setitem__(self, key, value):
         """Set the given environment key to the given value, overriding any previous value."""
-        # pylint: disable=unsupported-assignment-operation
         self._env[key] = value
 
     def run(self, scenario, iterations):
@@ -82,7 +73,6 @@ class CtsLab:
             return ExitStatus.ERROR
 
         logging.log("Cluster nodes: ")
-        # pylint: disable=unsubscriptable-object
         for node in self._env["nodes"]:
             logging.log(f"    * {node}")
 
@@ -133,14 +123,12 @@ class NodeStatus:
 
     def _node_booted(self, node):
         """Return True if the given node is booted (responds to pings)."""
-        # pylint: disable=not-callable
-        (rc, _) = RemoteFactory().getInstance()("localhost", f"ping -nq -c1 -w1 {node}", verbose=0)
+        (rc, _) = RemoteExec().call("localhost", f"ping -nq -c1 -w1 {node}", verbose=0)
         return rc == 0
 
     def _sshd_up(self, node):
         """Return true if sshd responds on the given node."""
-        # pylint: disable=not-callable
-        (rc, _) = RemoteFactory().getInstance()(node, "true", verbose=0)
+        (rc, _) = RemoteExec().call(node, "true", verbose=0)
         return rc == 0
 
     def wait_for_node(self, node, timeout=300):
@@ -225,18 +213,18 @@ class Process:
         search_re = f"({word_begin}valgrind )?.*{word_begin}{self.name}{word_end}"
 
         if sig in ["SIGKILL", "KILL", 9, "SIGTERM", "TERM", 15]:
-            (rc, _) = self._cm.rsh(node, f"pgrep --full '{search_re}'")
+            (rc, _) = self._cm.rsh.call(node, f"pgrep --full '{search_re}'")
             if rc == 1:
                 # No matching process, so nothing to kill/terminate
                 return
             if rc != 0:
                 # 2 or 3: Syntax error or fatal error (like out of memory)
-                self._cm.log(f"ERROR: pgrep for {self.name} failed on node {node}")
+                logging.log(f"ERROR: pgrep for {self.name} failed on node {node}")
                 return
 
         # 0: One or more processes were successfully signaled.
         # 1: No processes matched or none of them could be signalled.
         # This is why we check for no matching process above.
-        (rc, _) = self._cm.rsh(node, f"pkill --signal {sig} --full '{search_re}'")
+        (rc, _) = self._cm.rsh.call(node, f"pkill --signal {sig} --full '{search_re}'")
         if rc != 0:
-            self._cm.log(f"ERROR: Sending signal {sig} to {self.name} failed on node {node}")
+            logging.log(f"ERROR: Sending signal {sig} to {self.name} failed on node {node}")

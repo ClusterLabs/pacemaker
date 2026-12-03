@@ -9,14 +9,30 @@
 
 #include <crm_internal.h>
 
-#include <stdbool.h>
+#include <errno.h>                      // EINVAL, ENOMEM
+#include <stdbool.h>                    // bool, true, false
+#include <stddef.h>                     // NULL
+#include <stdlib.h>                     // calloc, free
+#include <string.h>                     // strdup
 
-#include <libxml/tree.h>                    // xmlNode
+#include <glib.h>                       // g_*, etc.
+#include <libxml/tree.h>                // xmlNode
+#include <qb/qblog.h>                   // LOG_TRACE
 
-#include <crm/pengine/internal.h>
-#include <crm/common/xml.h>
+#include <crm/common/agents.h>          // PCMK_RESOURCE_CLASS_STONITH
+#include <crm/common/logging.h>         // CRM_CHECK
+#include <crm/common/options.h>         // PCMK_META_*, PCMK_VALUE_*, etc.
+#include <crm/common/results.h>         // pcmk_rc_*
+#include <crm/common/roles.h>           // pcmk_role_*, PCMK_ROLE_*, etc.
+#include <crm/common/rules.h>           // pcmk_rule_input_t
+#include <crm/common/scheduler.h>       // pcmk_node_t, pcmk_scheduler_t, etc.
+#include <crm/common/scores.h>          // pcmk_parse_score, PCMK_SCORE_INFINITY
+#include <crm/common/strings.h>         // pcmk_parse_interval_spec
+#include <crm/common/xml.h>             // PCMK_XA_*, PCMK_XE_*, etc.
+#include <crm/pengine/complex.h>        // pe_rsc_params, etc.
+#include <crm/pengine/internal.h>       // clone_*, native_*, pe__*, etc.
 
-#include "pe_status_private.h"
+#include "pe_status_private.h"          // pe__{bundle,group}_*, etc.
 
 void populate_hash(xmlNode * nvpair_list, GHashTable * hash, const char **attrs, int attrs_length);
 
@@ -106,7 +122,7 @@ get_resource_type(const char *name)
  *       values.
  */
 static void
-dup_attr(gpointer key, gpointer value, gpointer user_data)
+dup_attr(void *key, void *value, void *user_data)
 {
     GHashTable *table = user_data;
 
@@ -156,6 +172,31 @@ expand_parents_fixed_nvpairs(const pcmk_resource_t *rsc,
     g_hash_table_destroy(parent_orig_meta);
 }
 
+/*!
+ * \internal
+ * \brief Add an attribute to a meta-attributes table using \c dup_attr()
+ *
+ * \param[in]     attr       XML attribute
+ * \param[in,out] user_data  Table to add to (<tt>GHashTable *</tt>)
+ *
+ * \return \c true (to continue iterating)
+ *
+ * \note This is compatible with \c pcmk__xe_foreach_const_attr().
+ */
+static bool
+add_attr_to_meta_table(const xmlAttr *attr, void *user_data)
+{
+    GHashTable *table = user_data;
+    const char *value = pcmk__xml_attr_value(attr);
+
+    if (value == NULL) {
+        return true;
+    }
+
+    dup_attr((void *) attr->name, (void *) value, table);
+    return true;
+}
+
 /*
  * \brief Get fully evaluated resource meta-attributes
  *
@@ -173,16 +214,13 @@ get_meta_attributes(GHashTable *meta_hash, const pcmk_resource_t *rsc,
     CRM_CHECK((meta_hash != NULL) && (rsc != NULL) && (scheduler != NULL),
               return);
 
-    for (const xmlAttr *attr = pcmk__xe_first_attr(rsc->priv->xml);
-         attr != NULL; attr = attr->next) {
+    pcmk__xe_foreach_const_attr(rsc->priv->xml, add_attr_to_meta_table,
+                                meta_hash);
 
-        if (attr->children == NULL) {
-            continue;
-        }
-
-        dup_attr((void *) attr->name, (void *) attr->children->content,
-                 meta_hash);
-    }
+    rule_input.now = scheduler->priv->now;
+    rule_input.rsc_standard = pcmk__xe_get(rsc->priv->xml, PCMK_XA_CLASS);
+    rule_input.rsc_provider = pcmk__xe_get(rsc->priv->xml, PCMK_XA_PROVIDER);
+    rule_input.rsc_agent = pcmk__xe_get(rsc->priv->xml, PCMK_XA_TYPE);
 
     rule_input.now = scheduler->priv->now;
     rule_input.rsc_standard = pcmk__xe_get(rsc->priv->xml, PCMK_XA_CLASS);
@@ -576,7 +614,7 @@ unpack_priority(pcmk_resource_t *rsc)
 {
     const char *value = g_hash_table_lookup(rsc->priv->meta,
                                             PCMK_META_PRIORITY);
-    int rc = pcmk_parse_score(value, &(rsc->priv->priority), 0);
+    int rc = pcmk_parse_score(value, &rsc->priv->priority, 0);
 
     if (rc != pcmk_rc_ok) {
         pcmk__config_warn("Using default (0) for resource %s "
@@ -606,7 +644,7 @@ unpack_stickiness(pcmk_resource_t *rsc)
                           "' is deprecated and will be removed in a "
                           "future release (just leave it unset)");
     } else {
-        int rc = pcmk_parse_score(value, &(rsc->priv->stickiness), 0);
+        int rc = pcmk_parse_score(value, &rsc->priv->stickiness, 0);
 
         if (rc != pcmk_rc_ok) {
             pcmk__config_warn("Using default (0) for resource %s "
@@ -638,7 +676,7 @@ unpack_migration_threshold(pcmk_resource_t *rsc)
                           "future release (just leave it unset)");
         rsc->priv->ban_after_failures = PCMK_SCORE_INFINITY;
     } else {
-        int rc = pcmk_parse_score(value, &(rsc->priv->ban_after_failures),
+        int rc = pcmk_parse_score(value, &rsc->priv->ban_after_failures,
                                   PCMK_SCORE_INFINITY);
 
         if ((rc != pcmk_rc_ok) || (rsc->priv->ban_after_failures < 0)) {
@@ -877,7 +915,7 @@ pe__unpack_resource(xmlNode *xml_obj, pcmk_resource_t **rsc,
 
     value = g_hash_table_lookup(rsc_private->meta, PCMK_META_FAILURE_TIMEOUT);
     if (value != NULL) {
-        pcmk_parse_interval_spec(value, &(rsc_private->failure_expiration_ms));
+        pcmk_parse_interval_spec(value, &rsc_private->failure_expiration_ms);
     }
 
     if (remote_node) {
@@ -893,8 +931,7 @@ pe__unpack_resource(xmlNode *xml_obj, pcmk_resource_t **rsc,
         if (value) {
             /* reconnect delay works by setting failure_timeout and preventing the
              * connection from starting until the failure is cleared. */
-            pcmk_parse_interval_spec(value,
-                                     &(rsc_private->remote_reconnect_ms));
+            pcmk_parse_interval_spec(value, &rsc_private->remote_reconnect_ms);
 
             /* We want to override any default failure_timeout in use when remote
              * PCMK_REMOTE_RA_RECONNECT_INTERVAL is in use.
@@ -904,7 +941,7 @@ pe__unpack_resource(xmlNode *xml_obj, pcmk_resource_t **rsc,
         }
     }
 
-    get_target_role(*rsc, &(rsc_private->next_role));
+    get_target_role(*rsc, &rsc_private->next_role);
     pcmk__rsc_trace(*rsc, "%s desired next state: %s", (*rsc)->id,
                     (rsc_private->next_role == pcmk_role_unknown)?
                         "default" : pcmk_role_text(rsc_private->next_role));

@@ -33,7 +33,7 @@ static qb_ipcs_service_t *ipcs = NULL;
  *
  * \param[in,out] c    New connection
  * \param[in]     uid  Client user id
- * \param[in]     gid  Client group id
+ * \param[in]     gid  Ignored
  *
  * \return 0 on success, -errno otherwise
  */
@@ -41,7 +41,7 @@ static int32_t
 execd_ipc_accept(qb_ipcs_connection_t *c, uid_t uid, gid_t gid)
 {
     pcmk__trace("New client connection %p", c);
-    if (pcmk__new_client(c, uid, gid) == NULL) {
+    if (pcmk__new_client(c, uid) == NULL) {
         return -ENOMEM;
     }
     return 0;
@@ -208,10 +208,8 @@ static struct qb_ipcs_service_handlers ipc_callbacks = {
 void
 execd_ipc_cleanup(void)
 {
-    if (ipcs != NULL) {
-        pcmk__drop_all_clients(ipcs);
-        g_clear_pointer(&ipcs, qb_ipcs_destroy);
-    }
+    pcmk__drop_all_clients(ipcs);
+    g_clear_pointer(&ipcs, qb_ipcs_destroy);
 
     pcmk__client_cleanup();
 }
@@ -220,8 +218,9 @@ execd_ipc_cleanup(void)
  * \internal
  * \brief Set up executor IPC communication
  */
-void
+bool
 execd_ipc_init(void)
 {
     pcmk__serve_execd_ipc(&ipcs, &ipc_callbacks);
+    return ipcs != NULL;
 }
