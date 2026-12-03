@@ -137,7 +137,7 @@ GLIB_INCL_DEF_CFLAGS = $(shell echo $(GLIB_CFLAGS) 		\
 # -DDEFAULT_CONCURRENT_FENCING_TRUE
 CPPCHECK_ARGS ?=
 
-CPPCHECK_DIRS = replace lib daemons tools
+CPPCHECK_DIRS = lib daemons tools
 CPPCHECK_OUT = $(abs_top_builddir)/cppcheck.out
 
 .PHONY: cppcheck
@@ -145,6 +145,7 @@ cppcheck:
 	cppcheck $(CPPCHECK_ARGS) -I $(top_srcdir)/include	\
 		-I $(top_srcdir)/lib/common 			\
 		--check-level=exhaustive 			\
+		--suppress=preprocessorErrorDirective:/usr/include/glib-2.0/glib/gversionmacros.h \
 		--include=/usr/include/qb/qblog.h 		\
 		--output-file=$(CPPCHECK_OUT)			\
 		--max-configs=30 --inline-suppr -q		\

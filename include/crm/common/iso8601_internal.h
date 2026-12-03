@@ -128,7 +128,20 @@ enum pcmk__time_fmt_flags {
     pcmk__time_fmt_usecs    = (UINT32_C(1) << 10),
 };
 
-bool pcmk__time_valid_year(int year);
+/*!
+ * \internal
+ * \brief Check whether a year is positive and representable by four digits
+ *
+ * \param[in] year  Year
+ *
+ * \return \c true if \p year is between 1 and 9999 (inclusive), or \c false
+ *         otherwise
+ */
+static inline bool
+pcmk__time_valid_year(int year)
+{
+    return (year >= 1) && (year <= 9999);
+}
 
 crm_time_t *pcmk__time_copy(const crm_time_t *source);
 
