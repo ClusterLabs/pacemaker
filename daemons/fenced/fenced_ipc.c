@@ -57,7 +57,7 @@ handle_ipc_reply(pcmk__client_t *client, xmlNode *request)
  *
  * \param[in,out] c    New connection
  * \param[in]     uid  Client user id
- * \param[in]     gid  Client group id
+ * \param[in]     gid  Ignored
  *
  * \return 0 on success, -errno otherwise
  */
@@ -65,13 +65,13 @@ static int32_t
 fenced_ipc_accept(qb_ipcs_connection_t *c, uid_t uid, gid_t gid)
 {
     pcmk__trace("New client connection %p", c);
-    if (stonith_shutdown_flag) {
+    if (fenced.shutting_down) {
         pcmk__info("Ignoring new connection from pid %d during shutdown",
                    pcmk__client_pid(c));
         return -ECONNREFUSED;
     }
 
-    if (pcmk__new_client(c, uid, gid) == NULL) {
+    if (pcmk__new_client(c, uid) == NULL) {
         return -ENOMEM;
     }
     return 0;
@@ -266,10 +266,8 @@ static struct qb_ipcs_service_handlers ipc_callbacks = {
 void
 fenced_ipc_cleanup(void)
 {
-    if (ipcs != NULL) {
-        pcmk__drop_all_clients(ipcs);
-        g_clear_pointer(&ipcs, qb_ipcs_destroy);
-    }
+    pcmk__drop_all_clients(ipcs);
+    g_clear_pointer(&ipcs, qb_ipcs_destroy);
 
     pcmk__client_cleanup();
 }
@@ -278,8 +276,9 @@ fenced_ipc_cleanup(void)
  * \internal
  * \brief Set up fenced IPC communication
  */
-void
+bool
 fenced_ipc_init(void)
 {
     pcmk__serve_fenced_ipc(&ipcs, &ipc_callbacks);
+    return ipcs != NULL;
 }

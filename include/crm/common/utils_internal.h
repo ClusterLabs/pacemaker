@@ -15,14 +15,11 @@
 
 #include <sys/types.h>          // pid_t, uid_t, gid_t
 
-#include <glib.h>               // GSourceFunc, gpointer, guint
+#include <glib.h>               // GSourceFunc
 
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-// Number of elements in a statically defined array
-#define PCMK__NELEM(a) ((int) (sizeof(a)/sizeof(a[0])) )
 
 int pcmk__compare_versions(const char *version1, const char *version2);
 int pcmk__daemon_user(uid_t *uid, gid_t *gid);
@@ -31,8 +28,9 @@ int pcmk__lookup_user(const char *name, uid_t *uid, gid_t *gid);
 void pcmk__panic(const char *reason);
 pid_t pcmk__locate_sbd(void);
 void pcmk__sleep_ms(unsigned int ms);
-guint pcmk__create_timer(guint interval_ms, GSourceFunc fn, gpointer data);
-guint pcmk__timeout_ms2s(guint timeout_ms);
+unsigned int pcmk__create_timer(unsigned int interval_ms, GSourceFunc fn,
+                                void *data);
+unsigned int pcmk__timeout_ms2s(unsigned int timeout_ms);
 
 #ifdef __cplusplus
 }

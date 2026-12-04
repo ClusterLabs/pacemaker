@@ -28,6 +28,7 @@
 #include <locale.h>                         // setlocale
 #include <time.h>
 
+#include <glib.h>                           // g_*, G*, MIN, etc.
 #include <libxml/xpath.h>                   // xmlXPathObject, etc.
 
 #include <crm/crm.h>
@@ -149,7 +150,7 @@ struct {
     char *prop_name;              // Attribute name
     gchar *prop_set;              // --set-name (attribute block XML ID)
     gchar *prop_value;            // --parameter-value (attribute value)
-    guint timeout_ms;             // Parsed from --timeout value
+    unsigned int timeout_ms;      // Parsed from --timeout value
     char *agent_spec;             // Standard and/or provider and/or agent
     int check_level;              // Optional value of --validate or --force-check
 
@@ -180,13 +181,6 @@ static GMainLoop *mainloop = NULL;
 
 #define INDENT "                                    "
 
-static pcmk__supported_format_t formats[] = {
-    PCMK__SUPPORTED_FORMAT_NONE,
-    PCMK__SUPPORTED_FORMAT_TEXT,
-    PCMK__SUPPORTED_FORMAT_XML,
-    { NULL, NULL, NULL }
-};
-
 static void
 quit_main_loop(crm_exit_t ec)
 {
@@ -201,7 +195,7 @@ quit_main_loop(crm_exit_t ec)
 }
 
 static gboolean
-resource_ipc_timeout(gpointer data)
+resource_ipc_timeout(void *data)
 {
     // Start with newline because "Waiting for ..." message doesn't have one
     if (error != NULL) {
@@ -212,7 +206,7 @@ resource_ipc_timeout(gpointer data)
                 _("Aborting because no messages received in %d seconds"), MESSAGE_TIMEOUT_S);
 
     quit_main_loop(CRM_EX_TIMEOUT);
-    return FALSE;
+    return G_SOURCE_REMOVE;
 }
 
 static void
@@ -319,7 +313,7 @@ build_constraint_list(xmlNode *root)
 }
 
 static gboolean
-validate_opt_list(const gchar *optarg)
+validate_opt_list(const char *optarg)
 {
     if (pcmk__str_eq(optarg, PCMK_VALUE_FENCING, pcmk__str_none)) {
         options.opt_list = pcmk__opt_fencing;
@@ -337,8 +331,9 @@ validate_opt_list(const gchar *optarg)
 // GOptionArgFunc callback functions
 
 static gboolean
-attr_set_type_cb(const gchar *option_name, const gchar *optarg, gpointer data,
-                 GError **error) {
+attr_set_type_cb(const char *option_name, const char *optarg, void *data,
+                 GError **error)
+{
     if (pcmk__str_any_of(option_name, "-m", "--meta", NULL)) {
         options.attr_set_type = PCMK_XE_META_ATTRIBUTES;
     } else if (pcmk__str_any_of(option_name, "-z", "--utilization", NULL)) {
@@ -364,7 +359,7 @@ attr_set_type_cb(const gchar *option_name, const gchar *optarg, gpointer data,
  *         error occurred, in which case \p *error is set
  */
 static gboolean
-command_cb(const gchar *option_name, const gchar *optarg, gpointer data,
+command_cb(const char *option_name, const char *optarg, void *data,
            GError **error)
 {
     // Sorted by enum rsc_command name
@@ -502,7 +497,7 @@ command_cb(const gchar *option_name, const gchar *optarg, gpointer data,
 }
 
 static gboolean
-option_cb(const gchar *option_name, const gchar *optarg, gpointer data,
+option_cb(const char *option_name, const char *optarg, void *data,
           GError **error)
 {
     gchar *name = NULL;
@@ -527,7 +522,7 @@ option_cb(const gchar *option_name, const gchar *optarg, gpointer data,
 }
 
 static gboolean
-timeout_cb(const gchar *option_name, const gchar *optarg, gpointer data,
+timeout_cb(const char *option_name, const char *optarg, void *data,
            GError **error)
 {
     long long timeout_ms = 0;
@@ -536,7 +531,7 @@ timeout_cb(const gchar *option_name, const gchar *optarg, gpointer data,
         || (timeout_ms < 0)) {
         return FALSE;
     }
-    options.timeout_ms = (guint) QB_MIN(timeout_ms, UINT_MAX);
+    options.timeout_ms = (unsigned int) MIN(timeout_ms, UINT_MAX);
     return TRUE;
 }
 
@@ -1570,7 +1565,7 @@ handle_list_resources(pcmk_resource_t *rsc, pcmk_node_t *node, cib_t *cib_conn,
                       pcmk_scheduler_t *scheduler, pcmk_ipc_api_t *controld_api,
                       xmlNode *cib_xml_orig)
 {
-    GList *all = g_list_prepend(NULL, (gpointer) "*");
+    GList *all = g_list_prepend(NULL, (void *) "*");
     int rc = out->message(out, "resource-list", scheduler,
                           pcmk_show_inactive_rscs
                           |pcmk_show_rsc_only
@@ -1617,15 +1612,7 @@ handle_metadata(pcmk_resource_t *rsc, pcmk_node_t *node, cib_t *cib_conn,
     char *standard = NULL;
     char *provider = NULL;
     char *type = NULL;
-    lrmd_t *lrmd_conn = NULL;
-
-    rc = lrmd__new(&lrmd_conn, NULL, NULL, 0);
-    if (rc != pcmk_rc_ok) {
-        g_set_error(&error, PCMK__RC_ERROR, rc,
-                    _("Could not create executor connection"));
-        lrmd_api_delete(lrmd_conn);
-        return pcmk_rc2exitc(rc);
-    }
+    lrmd_t *lrmd_conn = lrmd_api_new();
 
     rc = crm_parse_agent_spec(options.agent_spec, &standard, &provider, &type);
     rc = pcmk_legacy2rc(rc);
@@ -1996,7 +1983,7 @@ build_arg_context(pcmk__common_args_t *args, GOptionGroup **group) {
     GOptionContext *context = NULL;
 
     GOptionEntry extra_prog_entries[] = {
-        { "quiet", 'Q', G_OPTION_FLAG_NONE, G_OPTION_ARG_NONE, &(args->quiet),
+        { "quiet", 'Q', G_OPTION_FLAG_NONE, G_OPTION_ARG_NONE, &args->quiet,
           "Be less descriptive in output.",
           NULL },
         { "resource", 'r', G_OPTION_FLAG_NONE, G_OPTION_ARG_STRING, &options.rsc_id,
@@ -2084,7 +2071,7 @@ main(int argc, char **argv)
     // Load locale information for the local host from the environment
     setlocale(LC_ALL, "");
 
-    pcmk__register_formats(output_group, formats);
+    pcmk__register_formats(output_group, NULL);
     if (!g_option_context_parse_strv(context, &processed_args, &error)) {
         exit_code = CRM_EX_USAGE;
         goto done;
@@ -2124,7 +2111,7 @@ main(int argc, char **argv)
         // Commands that use positional arguments will create override_params
         if (options.override_params == NULL) {
             GString *msg = g_string_sized_new(128);
-            guint len = g_strv_length(options.remainder);
+            unsigned int len = g_strv_length(options.remainder);
 
             g_string_append(msg, "non-option ARGV-elements:");
 

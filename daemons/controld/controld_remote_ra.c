@@ -22,8 +22,6 @@
 
 #include <pacemaker-controld.h>
 
-#define REMOTE_LRMD_RA "remote"
-
 /* The max start timeout before cmd retry */
 #define MAX_START_TIMEOUT_MS 10000
 
@@ -82,7 +80,7 @@ static void handle_remote_ra_stop(lrm_state_t * lrm_state, remote_ra_cmd_t * cmd
 static GList *fail_all_monitor_cmds(GList * list);
 
 static void
-free_cmd(gpointer user_data)
+free_cmd(void *user_data)
 {
     remote_ra_cmd_t *cmd = user_data;
 
@@ -105,7 +103,7 @@ free_cmd(gpointer user_data)
     free(cmd->rsc_id);
     free(cmd->action);
     free(cmd->userdata);
-    pcmk__reset_result(&(cmd->result));
+    pcmk__reset_result(&cmd->result);
     lrmd_key_value_freeall(cmd->params);
     free(cmd);
 }
@@ -124,13 +122,13 @@ generate_callid(void)
 }
 
 static gboolean
-recurring_helper(gpointer data)
+recurring_helper(void *data)
 {
     remote_ra_cmd_t *cmd = data;
     lrm_state_t *connection_rsc = NULL;
 
     cmd->interval_id = 0;
-    connection_rsc = controld_get_executor_state(cmd->rsc_id, false);
+    connection_rsc = controld_execd_state_get(cmd->rsc_id, false);
     if (connection_rsc && connection_rsc->remote_ra_data) {
         remote_ra_data_t *ra_data = connection_rsc->remote_ra_data;
 
@@ -139,23 +137,25 @@ recurring_helper(gpointer data)
         ra_data->cmds = g_list_append(ra_data->cmds, cmd);
         mainloop_set_trigger(ra_data->work);
     }
-    return FALSE;
+
+    return G_SOURCE_REMOVE;
 }
 
 static gboolean
-start_delay_helper(gpointer data)
+start_delay_helper(void *data)
 {
     remote_ra_cmd_t *cmd = data;
     lrm_state_t *connection_rsc = NULL;
 
     cmd->delay_id = 0;
-    connection_rsc = controld_get_executor_state(cmd->rsc_id, false);
+    connection_rsc = controld_execd_state_get(cmd->rsc_id, false);
     if (connection_rsc && connection_rsc->remote_ra_data) {
         remote_ra_data_t *ra_data = connection_rsc->remote_ra_data;
 
         mainloop_set_trigger(ra_data->work);
     }
-    return FALSE;
+
+    return G_SOURCE_REMOVE;
 }
 
 static bool
@@ -181,11 +181,10 @@ should_purge_attributes(pcmk__node_status_t *node)
      * enough, set purge=true.  "Long enough" means it started running earlier
      * than the timestamp when we noticed it went away in the first place.
      */
-    connection_rsc = controld_get_executor_state(node->name, false);
+    connection_rsc = controld_execd_state_get(node->name, false);
 
     if (connection_rsc != NULL) {
-        lrmd_t *lrm = connection_rsc->conn;
-        time_t uptime = lrmd__uptime(lrm);
+        time_t uptime = lrmd__uptime(connection_rsc->conn);
         time_t now = time(NULL);
 
         /* Add 20s of fuzziness to give corosync a while to notice the remote
@@ -255,11 +254,10 @@ remote_node_up(const char *node_name)
     /* Apply any start state that we were given from the environment on the
      * remote node.
      */
-    connection_rsc = controld_get_executor_state(node->name, false);
+    connection_rsc = controld_execd_state_get(node->name, false);
 
     if (connection_rsc != NULL) {
-        lrmd_t *lrm = connection_rsc->conn;
-        const char *start_state = lrmd__node_start_state(lrm);
+        const char *start_state = lrmd__node_start_state(connection_rsc->conn);
 
         if (start_state) {
             set_join_state(start_state, node->name, node->xml_id, true);
@@ -346,7 +344,7 @@ static void
 check_remote_node_state(const remote_ra_cmd_t *cmd)
 {
     /* Only successful actions can change node state */
-    if (!pcmk__result_ok(&(cmd->result))) {
+    if (!pcmk__result_ok(&cmd->result)) {
         return;
     }
 
@@ -369,8 +367,7 @@ check_remote_node_state(const remote_ra_cmd_t *cmd)
         pcmk__update_peer_state(__func__, node, PCMK_VALUE_MEMBER, 0);
 
     } else if (pcmk__str_eq(cmd->action, PCMK_ACTION_STOP, pcmk__str_casei)) {
-        lrm_state_t *lrm_state = controld_get_executor_state(cmd->rsc_id,
-                                                             false);
+        lrm_state_t *lrm_state = controld_execd_state_get(cmd->rsc_id, false);
         remote_ra_data_t *ra_data = lrm_state? lrm_state->remote_ra_data : NULL;
 
         if (ra_data) {
@@ -401,26 +398,24 @@ check_remote_node_state(const remote_ra_cmd_t *cmd)
 static void
 report_remote_ra_result(remote_ra_cmd_t * cmd)
 {
-    lrmd_event_data_t op = { 0, };
+    lrmd_event_data_t *event = lrmd_new_event(cmd->rsc_id, cmd->action,
+                                              cmd->interval_ms);
 
     check_remote_node_state(cmd);
 
-    op.type = lrmd_event_exec_complete;
-    op.rsc_id = cmd->rsc_id;
-    op.op_type = cmd->action;
-    op.user_data = cmd->userdata;
-    op.timeout = cmd->timeout;
-    op.interval_ms = cmd->interval_ms;
-    op.t_run = cmd->start_time;
-    op.t_rcchange = cmd->start_time;
+    event->type = lrmd_event_exec_complete;
+    event->user_data = pcmk__str_copy(cmd->userdata);
+    event->timeout = cmd->timeout;
+    event->t_run = cmd->start_time;
+    event->t_rcchange = cmd->start_time;
 
-    lrmd__set_result(&op, cmd->result.exit_status, cmd->result.execution_status,
-                     cmd->result.exit_reason);
+    lrmd__set_result(event, cmd->result.exit_status,
+                     cmd->result.execution_status, cmd->result.exit_reason);
 
     if (pcmk__is_set(cmd->status, cmd_reported_success)
-        && !pcmk__result_ok(&(cmd->result))) {
+        && !pcmk__result_ok(&cmd->result)) {
 
-        op.t_rcchange = time(NULL);
+        event->t_rcchange = time(NULL);
         /* This edge case will likely never ever occur, but if it does the
          * result is that a failure will not be processed correctly. This is only
          * remotely possible because we are able to detect a connection resource's tcp
@@ -430,27 +425,25 @@ report_remote_ra_result(remote_ra_cmd_t * cmd)
          * basically, we are not guaranteed that the first successful monitor op and
          * a subsequent failed monitor op will not occur in the same timestamp. We have to
          * make it look like the operations occurred at separate times though. */
-        if (op.t_rcchange == op.t_run) {
-            op.t_rcchange++;
+        if (event->t_rcchange == event->t_run) {
+            event->t_rcchange++;
         }
     }
 
     if (cmd->params) {
         lrmd_key_value_t *tmp;
 
-        op.params = pcmk__strkey_table(free, free);
+        event->params = pcmk__strkey_table(free, free);
         for (tmp = cmd->params; tmp; tmp = tmp->next) {
-            pcmk__insert_dup(op.params, tmp->key, tmp->value);
+            pcmk__insert_dup(event->params, tmp->key, tmp->value);
         }
 
     }
-    op.call_id = cmd->call_id;
-    op.remote_nodename = cmd->owner;
+    event->call_id = cmd->call_id;
+    event->remote_nodename = pcmk__str_copy(cmd->owner);
 
-    lrm_op_callback(&op);
-
-    g_clear_pointer(&op.params, g_hash_table_destroy);
-    lrmd__reset_result(&op);
+    lrm_op_callback(event);
+    lrmd_free_event(event);
 }
 
 /*!
@@ -468,7 +461,7 @@ remaining_timeout_sec(const remote_ra_cmd_t *cmd)
 }
 
 static gboolean
-retry_start_cmd_cb(gpointer data)
+retry_start_cmd_cb(void *data)
 {
     lrm_state_t *lrm_state = data;
     remote_ra_data_t *ra_data = lrm_state->remote_ra_data;
@@ -477,18 +470,18 @@ retry_start_cmd_cb(gpointer data)
     int remaining = 0;
 
     if (!ra_data || !ra_data->cur_cmd) {
-        return FALSE;
+        return G_SOURCE_REMOVE;
     }
     cmd = ra_data->cur_cmd;
     if (!pcmk__is_up_action(cmd->action)) {
-        return FALSE;
+        return G_SOURCE_REMOVE;
     }
 
     remaining = remaining_timeout_sec(cmd);
     if (remaining > 0) {
         rc = handle_remote_ra_start(lrm_state, cmd, remaining * 1000);
     } else {
-        pcmk__set_result(&(cmd->result), PCMK_OCF_UNKNOWN_ERROR,
+        pcmk__set_result(&cmd->result, PCMK_OCF_UNKNOWN_ERROR,
                          PCMK_EXEC_TIMEOUT,
                          "Not enough time remains to retry remote connection");
     }
@@ -505,12 +498,12 @@ retry_start_cmd_cb(gpointer data)
         /* wait for connection event */
     }
 
-    return FALSE;
+    return G_SOURCE_REMOVE;
 }
 
 
 static gboolean
-connection_takeover_timeout_cb(gpointer data)
+connection_takeover_timeout_cb(void *data)
 {
     lrm_state_t *lrm_state = NULL;
     remote_ra_cmd_t *cmd = data;
@@ -518,26 +511,26 @@ connection_takeover_timeout_cb(gpointer data)
     pcmk__info("takeover event timed out for node %s", cmd->rsc_id);
     cmd->takeover_timeout_id = 0;
 
-    lrm_state = controld_get_executor_state(cmd->rsc_id, false);
+    lrm_state = controld_execd_state_get(cmd->rsc_id, false);
 
     handle_remote_ra_stop(lrm_state, cmd);
     free_cmd(cmd);
 
-    return FALSE;
+    return G_SOURCE_REMOVE;
 }
 
 static gboolean
-monitor_timeout_cb(gpointer data)
+monitor_timeout_cb(void *data)
 {
     lrm_state_t *lrm_state = NULL;
     remote_ra_cmd_t *cmd = data;
 
-    lrm_state = controld_get_executor_state(cmd->rsc_id, false);
+    lrm_state = controld_execd_state_get(cmd->rsc_id, false);
 
     pcmk__info("Timed out waiting for remote poke response from %s%s",
                cmd->rsc_id, ((lrm_state != NULL)? "" : " (no LRM state)"));
     cmd->monitor_timeout_id = 0;
-    pcmk__set_result(&(cmd->result), PCMK_OCF_UNKNOWN_ERROR, PCMK_EXEC_TIMEOUT,
+    pcmk__set_result(&cmd->result, PCMK_OCF_UNKNOWN_ERROR, PCMK_EXEC_TIMEOUT,
                      "Remote executor did not respond");
 
     if (lrm_state && lrm_state->remote_ra_data) {
@@ -556,30 +549,30 @@ monitor_timeout_cb(gpointer data)
 
     if(lrm_state) {
         // @TODO Should we move this before reporting the result above?
-        lrm_state_disconnect(lrm_state);
+        controld_execd_state_disconnect(lrm_state);
+        g_clear_pointer(&lrm_state->conn, lrmd_api_delete);
     }
-    return FALSE;
+    return G_SOURCE_REMOVE;
 }
 
 static void
 synthesize_lrmd_success(lrm_state_t *lrm_state, const char *rsc_id, const char *op_type)
 {
-    lrmd_event_data_t op = { 0, };
+    lrmd_event_data_t *event = NULL;
 
     if (lrm_state == NULL) {
         /* if lrm_state not given assume local */
-        lrm_state = controld_get_executor_state(NULL, false);
+        lrm_state = controld_execd_state_get(NULL, false);
     }
     pcmk__assert(lrm_state != NULL);
 
-    op.type = lrmd_event_exec_complete;
-    op.rsc_id = rsc_id;
-    op.op_type = op_type;
-    op.t_run = time(NULL);
-    op.t_rcchange = op.t_run;
-    op.call_id = generate_callid();
-    lrmd__set_result(&op, PCMK_OCF_OK, PCMK_EXEC_DONE, NULL);
-    process_lrm_event(lrm_state, &op, NULL, NULL);
+    event = lrmd_new_event(rsc_id, op_type, 0);
+    event->type = lrmd_event_exec_complete;
+    event->t_run = time(NULL);
+    event->t_rcchange = event->t_run;
+    event->call_id = generate_callid();
+    lrmd__set_result(event, PCMK_OCF_OK, PCMK_EXEC_DONE, NULL);
+    process_lrm_event(lrm_state, event, NULL, NULL);
 }
 
 void
@@ -599,7 +592,7 @@ remote_lrm_op_callback(lrmd_event_data_t * op)
                 crm_exit_str((crm_exit_t) op->rc), op->rc,
                 pcmk_exec_status_str(op->op_status), op->op_status);
 
-    lrm_state = controld_get_executor_state(op->remote_nodename, false);
+    lrm_state = controld_execd_state_get(op->remote_nodename, false);
     if (!lrm_state || !lrm_state->remote_ra_data) {
         pcmk__debug("No state information found for remote connection event");
         return;
@@ -621,7 +614,7 @@ remote_lrm_op_callback(lrmd_event_data_t * op)
             /* In this case, lrmd_tls_connection_destroy() will be called under the control of mainloop. */
             /* Do not free lrm_state->conn yet. */
             /* It'll be freed in the following stop action. */
-            lrm_state_disconnect_only(lrm_state);
+            controld_execd_state_disconnect(lrm_state);
         }
         return;
     }
@@ -643,7 +636,7 @@ remote_lrm_op_callback(lrmd_event_data_t * op)
             pcmk__debug("Disconnection from Pacemaker Remote node %s complete",
                         lrm_state->node_name);
 
-        } else if (!remote_ra_is_in_maintenance(lrm_state)) {
+        } else if (!controld_remote_ra_in_maintenance(lrm_state)) {
             pcmk__err("Lost connection to Pacemaker Remote node %s",
                       lrm_state->node_name);
             ra_data->recurring_cmds = fail_all_monitor_cmds(ra_data->recurring_cmds);
@@ -678,7 +671,7 @@ remote_lrm_op_callback(lrmd_event_data_t * op)
             if ((op->connection_rc == -ENOKEY)
                 || (op->connection_rc == -EKEYREJECTED)) {
                 // Hard error, don't retry
-                pcmk__set_result(&(cmd->result), PCMK_OCF_INVALID_PARAM,
+                pcmk__set_result(&cmd->result, PCMK_OCF_INVALID_PARAM,
                                  PCMK_EXEC_ERROR,
                                  pcmk_strerror(op->connection_rc));
 
@@ -692,15 +685,17 @@ remote_lrm_op_callback(lrmd_event_data_t * op)
                 pcmk__trace("Not enough time before timeout (%ds) to "
                             "reschedule start",
                             remaining);
-                pcmk__format_result(&(cmd->result), PCMK_OCF_UNKNOWN_ERROR,
+                pcmk__format_result(&cmd->result, PCMK_OCF_UNKNOWN_ERROR,
                                     PCMK_EXEC_TIMEOUT,
                                     "%s without enough time to retry",
                                     pcmk_strerror(op->connection_rc));
             }
 
         } else {
-            lrm_state_reset_tables(lrm_state, TRUE);
-            pcmk__set_result(&(cmd->result), PCMK_OCF_OK, PCMK_EXEC_DONE, NULL);
+            controld_execd_state_reset_tables(lrm_state);
+            metadata_cache_reset(lrm_state->metadata_cache);
+
+            pcmk__set_result(&cmd->result, PCMK_OCF_OK, PCMK_EXEC_DONE, NULL);
             lrm_remote_set_flags(lrm_state, remote_active);
         }
 
@@ -721,7 +716,7 @@ remote_lrm_op_callback(lrmd_event_data_t * op)
          * For this function, if we get the poke pack, it is always a success. Pokes
          * only fail if the send fails, or the response times out. */
         if (!pcmk__is_set(cmd->status, cmd_reported_success)) {
-            pcmk__set_result(&(cmd->result), PCMK_OCF_OK, PCMK_EXEC_DONE, NULL);
+            pcmk__set_result(&cmd->result, PCMK_OCF_OK, PCMK_EXEC_DONE, NULL);
             report_remote_ra_result(cmd);
             cmd_set_flags(cmd, cmd_reported_success);
         }
@@ -743,7 +738,7 @@ remote_lrm_op_callback(lrmd_event_data_t * op)
         if (pcmk__is_set(ra_data->status, remote_active)
             && !pcmk__is_set(cmd->status, cmd_cancel)) {
 
-            pcmk__set_result(&(cmd->result), PCMK_OCF_UNKNOWN_ERROR,
+            pcmk__set_result(&cmd->result, PCMK_OCF_UNKNOWN_ERROR,
                              PCMK_EXEC_ERROR,
                              "Remote connection unexpectedly dropped "
                              "during monitor");
@@ -778,11 +773,13 @@ handle_remote_ra_stop(lrm_state_t * lrm_state, remote_ra_cmd_t * cmd)
     } else {
         /* we no longer hold the history if this connection has been migrated,
          * however, we keep metadata cache for future use */
-        lrm_state_reset_tables(lrm_state, FALSE);
+        controld_execd_state_reset_tables(lrm_state);
     }
 
     lrm_remote_clear_flags(lrm_state, remote_active);
-    lrm_state_disconnect(lrm_state);
+
+    controld_execd_state_disconnect(lrm_state);
+    g_clear_pointer(&lrm_state->conn, lrmd_api_delete);
 
     g_list_free_full(lrm_state->remote_ra_data->cmds, free_cmd);
     lrm_state->remote_ra_data->cmds = NULL;
@@ -793,7 +790,7 @@ handle_remote_ra_stop(lrm_state_t * lrm_state, remote_ra_cmd_t * cmd)
     lrm_state->remote_ra_data->cur_cmd = NULL;
 
     if (cmd) {
-        pcmk__set_result(&(cmd->result), PCMK_OCF_OK, PCMK_EXEC_DONE, NULL);
+        pcmk__set_result(&cmd->result, PCMK_OCF_OK, PCMK_EXEC_DONE, NULL);
         report_remote_ra_result(cmd);
     }
 }
@@ -824,10 +821,10 @@ handle_remote_ra_start(lrm_state_t * lrm_state, remote_ra_cmd_t * cmd, int timeo
         }
     }
 
-    rc = controld_connect_remote_executor(lrm_state, server, port,
-                                          timeout_used);
+    rc = controld_execd_state_connect_remote(lrm_state, server, port,
+                                             timeout_used);
     if (rc != pcmk_rc_ok) {
-        pcmk__format_result(&(cmd->result), PCMK_OCF_UNKNOWN_ERROR,
+        pcmk__format_result(&cmd->result, PCMK_OCF_UNKNOWN_ERROR,
                             PCMK_EXEC_ERROR,
                             "Could not connect to Pacemaker Remote node %s: %s",
                             lrm_state->node_name, pcmk_rc_str(rc));
@@ -836,7 +833,7 @@ handle_remote_ra_start(lrm_state_t * lrm_state, remote_ra_cmd_t * cmd, int timeo
 }
 
 static gboolean
-handle_remote_ra_exec(gpointer user_data)
+handle_remote_ra_exec(void *user_data)
 {
     int rc = 0;
     lrm_state_t *lrm_state = user_data;
@@ -875,16 +872,17 @@ handle_remote_ra_exec(gpointer user_data)
             report_remote_ra_result(cmd);
 
         } else if (!strcmp(cmd->action, PCMK_ACTION_MONITOR)) {
+            if ((lrm_state->conn != NULL)
+                && lrm_state->conn->cmds->is_connected(lrm_state->conn)) {
 
-            if (lrm_state_is_connected(lrm_state) == TRUE) {
-                rc = lrm_state_poke_connection(lrm_state);
+                rc = lrm_state->conn->cmds->poke_connection(lrm_state->conn);
                 if (rc < 0) {
-                    pcmk__set_result(&(cmd->result), PCMK_OCF_UNKNOWN_ERROR,
+                    pcmk__set_result(&cmd->result, PCMK_OCF_UNKNOWN_ERROR,
                                      PCMK_EXEC_ERROR, pcmk_strerror(rc));
                 }
             } else {
                 rc = -1;
-                pcmk__set_result(&(cmd->result), PCMK_OCF_NOT_RUNNING,
+                pcmk__set_result(&cmd->result, PCMK_OCF_NOT_RUNNING,
                                  PCMK_EXEC_DONE, "Remote connection inactive");
             }
 
@@ -920,7 +918,7 @@ handle_remote_ra_exec(gpointer user_data)
         } else if (strcmp(cmd->action, PCMK_ACTION_MIGRATE_TO) == 0) {
             lrm_remote_clear_flags(lrm_state, takeover_complete);
             lrm_remote_set_flags(lrm_state, expect_takeover);
-            pcmk__set_result(&(cmd->result), PCMK_OCF_OK, PCMK_EXEC_DONE, NULL);
+            pcmk__set_result(&cmd->result, PCMK_OCF_OK, PCMK_EXEC_DONE, NULL);
             report_remote_ra_result(cmd);
 
         } else if (pcmk__str_any_of(cmd->action, PCMK_ACTION_RELOAD,
@@ -934,7 +932,7 @@ handle_remote_ra_exec(gpointer user_data)
              * of "reload-agent". An OCF 1.1 "reload" would be a no-op anyway,
              * so this would work for that purpose as well.
              */
-            pcmk__set_result(&(cmd->result), PCMK_OCF_OK, PCMK_EXEC_DONE, NULL);
+            pcmk__set_result(&cmd->result, PCMK_OCF_OK, PCMK_EXEC_DONE, NULL);
             report_remote_ra_result(cmd);
         }
 
@@ -971,28 +969,25 @@ remote_ra_cleanup(lrm_state_t * lrm_state)
     g_clear_pointer(&lrm_state->remote_ra_data, free);
 }
 
-gboolean
-is_remote_lrmd_ra(const char *agent, const char *provider, const char *id)
+bool
+is_remote_lrmd_ra(const char *id)
 {
-    if (agent && provider && !strcmp(agent, REMOTE_LRMD_RA) && !strcmp(provider, "pacemaker")) {
-        return TRUE;
-    }
-    return (id != NULL) && (controld_get_executor_state(id, false) != NULL)
+    return (id != NULL) && (controld_execd_state_get(id, false) != NULL)
            && !controld_is_local_node(id);
 }
 
 lrmd_rsc_info_t *
-remote_ra_get_rsc_info(lrm_state_t * lrm_state, const char *rsc_id)
+remote_ra_get_rsc_info(const char *rsc_id)
 {
     lrmd_rsc_info_t *info = NULL;
 
     CRM_CHECK(rsc_id != NULL, return NULL);
 
-    if (controld_get_executor_state(rsc_id, false) != NULL) {
+    if (controld_execd_state_get(rsc_id, false) != NULL) {
         info = pcmk__assert_alloc(1, sizeof(lrmd_rsc_info_t));
 
         info->id = pcmk__str_copy(rsc_id);
-        info->type = pcmk__str_copy(REMOTE_LRMD_RA);
+        info->type = pcmk__str_copy("remote");
         info->standard = pcmk__str_copy(PCMK_RESOURCE_CLASS_OCF);
         info->provider = pcmk__str_copy("pacemaker");
     }
@@ -1033,7 +1028,7 @@ fail_all_monitor_cmds(GList * list)
     for (gIter = rm_list; gIter != NULL; gIter = gIter->next) {
         cmd = gIter->data;
 
-        pcmk__set_result(&(cmd->result), PCMK_OCF_UNKNOWN_ERROR,
+        pcmk__set_result(&cmd->result, PCMK_OCF_UNKNOWN_ERROR,
                          PCMK_EXEC_ERROR, "Lost connection to remote executor");
         pcmk__trace("Pre-emptively failing %s %s (interval=%u, %s)",
                     cmd->action, cmd->rsc_id, cmd->interval_ms, cmd->userdata);
@@ -1049,7 +1044,7 @@ fail_all_monitor_cmds(GList * list)
 }
 
 static GList *
-remove_cmd(GList * list, const char *action, guint interval_ms)
+remove_cmd(GList * list, const char *action, unsigned int interval_ms)
 {
     remote_ra_cmd_t *cmd = NULL;
     GList *gIter = NULL;
@@ -1070,15 +1065,15 @@ remove_cmd(GList * list, const char *action, guint interval_ms)
 }
 
 int
-remote_ra_cancel(lrm_state_t *lrm_state, const char *rsc_id,
-                 const char *action, guint interval_ms)
+remote_ra_cancel(const char *rsc_id, const char *action,
+                 unsigned int interval_ms)
 {
     lrm_state_t *connection_rsc = NULL;
     remote_ra_data_t *ra_data = NULL;
 
     CRM_CHECK(rsc_id != NULL, return -EINVAL);
 
-    connection_rsc = controld_get_executor_state(rsc_id, false);
+    connection_rsc = controld_execd_state_get(rsc_id, false);
     if (!connection_rsc || !connection_rsc->remote_ra_data) {
         return -EINVAL;
     }
@@ -1098,7 +1093,7 @@ remote_ra_cancel(lrm_state_t *lrm_state, const char *rsc_id,
 }
 
 static remote_ra_cmd_t *
-handle_dup_monitor(remote_ra_data_t *ra_data, guint interval_ms,
+handle_dup_monitor(remote_ra_data_t *ra_data, unsigned int interval_ms,
                    const char *userdata)
 {
     GList *gIter = NULL;
@@ -1195,7 +1190,7 @@ handle_dup:
 int
 controld_execute_remote_agent(const lrm_state_t *lrm_state, const char *rsc_id,
                               const char *action, const char *userdata,
-                              guint interval_ms, int timeout_ms,
+                              unsigned int interval_ms, int timeout_ms,
                               int start_delay_ms, lrmd_key_value_t *params,
                               int *call_id)
 {
@@ -1214,7 +1209,7 @@ controld_execute_remote_agent(const lrm_state_t *lrm_state, const char *rsc_id,
         return EOPNOTSUPP;
     }
 
-    connection_rsc = controld_get_executor_state(rsc_id, false);
+    connection_rsc = controld_execd_state_get(rsc_id, false);
     if (connection_rsc == NULL) {
         lrmd_key_value_freeall(params);
         return ENOTCONN;
@@ -1265,17 +1260,23 @@ void
 remote_ra_fail(const char *node_name)
 {
     lrm_state_t *lrm_state = NULL;
+    remote_ra_data_t *ra_data = NULL;
 
     CRM_CHECK(node_name != NULL, return);
 
-    lrm_state = controld_get_executor_state(node_name, false);
-    if (lrm_state && lrm_state_is_connected(lrm_state)) {
-        remote_ra_data_t *ra_data = lrm_state->remote_ra_data;
+    lrm_state = controld_execd_state_get(node_name, false);
 
-        pcmk__info("Failing monitors on Pacemaker Remote node %s", node_name);
-        ra_data->recurring_cmds = fail_all_monitor_cmds(ra_data->recurring_cmds);
-        ra_data->cmds = fail_all_monitor_cmds(ra_data->cmds);
+    if ((lrm_state == NULL) || (lrm_state->conn == NULL)
+        || !lrm_state->conn->cmds->is_connected(lrm_state->conn)) {
+
+        return;
     }
+
+    ra_data = lrm_state->remote_ra_data;
+
+    pcmk__info("Failing monitors on Pacemaker Remote node %s", node_name);
+    ra_data->recurring_cmds = fail_all_monitor_cmds(ra_data->recurring_cmds);
+    ra_data->cmds = fail_all_monitor_cmds(ra_data->cmds);
 }
 
 /* A guest node fencing implied by host fencing looks like:
@@ -1384,7 +1385,7 @@ remote_ra_process_maintenance_nodes(xmlNode *xml)
             continue;
         }
 
-        lrm_state = controld_get_executor_state(id, false);
+        lrm_state = controld_execd_state_get(id, false);
 
         if ((lrm_state != NULL) && (lrm_state->remote_ra_data != NULL)
             && pcmk__is_set(lrm_state->remote_ra_data->status, remote_active)) {
@@ -1397,16 +1398,14 @@ remote_ra_process_maintenance_nodes(xmlNode *xml)
     }
 }
 
-gboolean
-remote_ra_is_in_maintenance(lrm_state_t * lrm_state)
+bool
+controld_remote_ra_in_maintenance(const lrm_state_t *lrm_state)
 {
-    remote_ra_data_t *ra_data = lrm_state->remote_ra_data;
-    return pcmk__is_set(ra_data->status, remote_in_maint);
+    return pcmk__is_set(lrm_state->remote_ra_data->status, remote_in_maint);
 }
 
-gboolean
-remote_ra_controlling_guest(lrm_state_t * lrm_state)
+bool
+controld_remote_ra_controlling_guest(const lrm_state_t *lrm_state)
 {
-    remote_ra_data_t *ra_data = lrm_state->remote_ra_data;
-    return pcmk__is_set(ra_data->status, controlling_guest);
+    return pcmk__is_set(lrm_state->remote_ra_data->status, controlling_guest);
 }

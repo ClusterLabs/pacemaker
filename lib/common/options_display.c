@@ -1,5 +1,5 @@
 /*
- * Copyright 2024-2025 the Pacemaker project contributors
+ * Copyright 2024-2026 the Pacemaker project contributors
  *
  * The version control history for this file may have further details.
  *
@@ -166,12 +166,12 @@ option_list_default(pcmk__output_t *out, va_list args)
         // Store deprecated and advanced options to display later if appropriate
         if (pcmk__is_set(option->flags, pcmk__opt_deprecated)) {
             if (show_deprecated) {
-                deprecated = g_slist_prepend(deprecated, (gpointer) option);
+                deprecated = g_slist_prepend(deprecated, (void *) option);
             }
 
         } else if (pcmk__is_set(option->flags, pcmk__opt_advanced)) {
             if (show_advanced) {
-                advanced = g_slist_prepend(advanced, (gpointer) option);
+                advanced = g_slist_prepend(advanced, (void *) option);
             }
 
         } else {
@@ -180,7 +180,7 @@ option_list_default(pcmk__output_t *out, va_list args)
         }
 
         if (show_deprecated && (option->alt_name != NULL)) {
-            aliased = g_slist_prepend(aliased, (gpointer) option);
+            aliased = g_slist_prepend(aliased, (void *) option);
         }
     }
 
@@ -298,9 +298,9 @@ add_possible_values_xml(pcmk__output_t *out,
     values = g_strsplit(option->values, ", ", 0);
 
     for (gchar **value = values; *value != NULL; value++) {
-        pcmk__output_create_xml_node(out, PCMK_XE_OPTION,
-                                     PCMK_XA_VALUE, *value,
-                                     NULL);
+        xmlNode *xml = pcmk__output_create_xml_node(out, PCMK_XE_OPTION);
+
+        pcmk__xe_set(xml, PCMK_XA_VALUE, *value);
     }
 
     g_strfreev(values);
@@ -348,6 +348,7 @@ add_option_metadata_xml(pcmk__output_t *out,
                         const pcmk__cluster_option_t *option,
                         const char *replaced_with)
 {
+    xmlNode *xml = NULL;
     const char *type = option->type;
     const char *desc_long = option->description_long;
     const char *desc_short = option->description_short;
@@ -427,29 +428,26 @@ add_option_metadata_xml(pcmk__output_t *out,
         generated_s = NULL;
     }
 
-    pcmk__output_xml_create_parent(out, PCMK_XE_PARAMETER,
-                                   PCMK_XA_NAME, option->name,
-                                   PCMK_XA_ADVANCED, advanced_s,
-                                   PCMK_XA_GENERATED, generated_s,
-                                   NULL);
+    xml = pcmk__output_xml_create_parent(out, PCMK_XE_PARAMETER);
+    pcmk__xe_set(xml, PCMK_XA_NAME, option->name);
+    pcmk__xe_set(xml, PCMK_XA_ADVANCED, advanced_s);
+    pcmk__xe_set(xml, PCMK_XA_GENERATED, generated_s);
 
     if (deprecated && !legacy) {
-        pcmk__output_xml_create_parent(out, PCMK_XE_DEPRECATED, NULL);
+        pcmk__output_xml_create_parent(out, PCMK_XE_DEPRECATED);
 
         if (replaced_with != NULL) {
-            pcmk__output_create_xml_node(out, PCMK_XE_REPLACED_WITH,
-                                         PCMK_XA_NAME, replaced_with,
-                                         NULL);
+            xml = pcmk__output_create_xml_node(out, PCMK_XE_REPLACED_WITH);
+            pcmk__xe_set(xml, PCMK_XA_NAME, replaced_with);
         }
         pcmk__output_xml_pop_parent(out);
     }
     add_desc_xml(out, true, desc_long);
     add_desc_xml(out, false, desc_short);
 
-    pcmk__output_xml_create_parent(out, PCMK_XE_CONTENT,
-                                   PCMK_XA_TYPE, type,
-                                   PCMK_XA_DEFAULT, option->default_value,
-                                   NULL);
+    xml = pcmk__output_xml_create_parent(out, PCMK_XE_CONTENT);
+    pcmk__xe_set(xml, PCMK_XA_TYPE, type);
+    pcmk__xe_set(xml, PCMK_XA_DEFAULT, option->default_value);
 
     add_possible_values_xml(out, option);
 
@@ -485,6 +483,7 @@ PCMK__OUTPUT_ARGS("option-list", "const char *", "const char *", "const char *",
 static int
 option_list_xml(pcmk__output_t *out, va_list args)
 {
+    xmlNode *xml = NULL;
     const char *name = va_arg(args, const char *);
     const char *desc_short = va_arg(args, const char *);
     const char *desc_long = va_arg(args, const char *);
@@ -495,16 +494,15 @@ option_list_xml(pcmk__output_t *out, va_list args)
     pcmk__assert((out != NULL) && (name != NULL) && (desc_short != NULL)
                  && (desc_long != NULL) && (option_list != NULL));
 
-    pcmk__output_xml_create_parent(out, PCMK_XE_RESOURCE_AGENT,
-                                   PCMK_XA_NAME, name,
-                                   PCMK_XA_VERSION, PACEMAKER_VERSION,
-                                   NULL);
+    xml = pcmk__output_xml_create_parent(out, PCMK_XE_RESOURCE_AGENT);
+    pcmk__xe_set(xml, PCMK_XA_NAME, name);
+    pcmk__xe_set(xml, PCMK_XA_VERSION, PACEMAKER_VERSION);
 
     pcmk__output_create_xml_text_node(out, PCMK_XE_VERSION, PCMK_OCF_VERSION);
     add_desc_xml(out, true, desc_long);
     add_desc_xml(out, false, desc_short);
 
-    pcmk__output_xml_create_parent(out, PCMK_XE_PARAMETERS, NULL);
+    pcmk__output_xml_create_parent(out, PCMK_XE_PARAMETERS);
 
     for (const pcmk__cluster_option_t *option = option_list;
          option->name != NULL; option++) {

@@ -1,7 +1,7 @@
 """Auditing classes for Pacemaker's Cluster Test Suite (CTS)."""
 
 __all__ = ["AuditConstraint", "AuditResource", "ClusterAudit", "audit_list"]
-__copyright__ = "Copyright 2000-2025 the Pacemaker project contributors"
+__copyright__ = "Copyright 2000-2026 the Pacemaker project contributors"
 __license__ = "GNU General Public License version 2 or later (GPLv2+) WITHOUT ANY WARRANTY"
 
 import re
@@ -10,6 +10,7 @@ import uuid
 
 from pacemaker.buildoptions import BuildOptions
 from pacemaker._cts.input import should_continue
+from pacemaker._cts import logging
 from pacemaker._cts.watcher import LogKind, LogWatcher
 
 
@@ -46,13 +47,9 @@ class ClusterAudit:
         """
         raise NotImplementedError
 
-    def log(self, args):
-        """Log a message."""
-        self._cm.log(f"audit: {args}")
-
     def debug(self, args):
         """Log a debug message."""
-        self._cm.debug(f"audit: {args}")
+        logging.debug(f"audit: {args}")
 
 
 class LogAudit(ClusterAudit):
@@ -73,27 +70,24 @@ class LogAudit(ClusterAudit):
         ClusterAudit.__init__(self, cm)
         self.name = "LogAudit"
 
-    def _restart_cluster_logging(self, nodes=None):
-        """Restart logging on the given nodes, or all if none are given."""
-        if not nodes:
-            nodes = self._cm.env["nodes"]
+    def _restart_cluster_logging(self):
+        """Restart logging on all nodes."""
+        logging.debug("Restarting logging on all nodes")
 
-        self._cm.debug(f"Restarting logging on: {nodes!r}")
-
-        for node in nodes:
+        for node in self._cm.env["nodes"]:
             if self._cm.env["have_systemd"]:
-                (rc, _) = self._cm.rsh(node, "systemctl stop systemd-journald.socket")
+                (rc, _) = self._cm.rsh.call(node, "systemctl stop systemd-journald.socket")
                 if rc != 0:
-                    self._cm.log(f"ERROR: Cannot stop 'systemd-journald' on {node}")
+                    logging.log(f"ERROR: Cannot stop 'systemd-journald' on {node}")
 
-                (rc, _) = self._cm.rsh(node, "systemctl start systemd-journald.service")
+                (rc, _) = self._cm.rsh.call(node, "systemctl start systemd-journald.service")
                 if rc != 0:
-                    self._cm.log(f"ERROR: Cannot start 'systemd-journald' on {node}")
+                    logging.log(f"ERROR: Cannot start 'systemd-journald' on {node}")
 
             if "syslogd" in self._cm.env:
-                (rc, _) = self._cm.rsh(node, f"service {self._cm.env['syslogd']} restart")
+                (rc, _) = self._cm.rsh.call(node, f"service {self._cm.env['syslogd']} restart")
                 if rc != 0:
-                    self._cm.log(f"""ERROR: Cannot restart '{self._cm.env["syslogd"]}' on {node}""")
+                    logging.log(f"""ERROR: Cannot restart '{self._cm.env["syslogd"]}' on {node}""")
 
     def _create_watcher(self, patterns, kind):
         """Create a new LogWatcher instance for the given patterns."""
@@ -130,30 +124,27 @@ class LogAudit(ClusterAudit):
 
             for k in kinds:
                 watch[k] = self._create_watcher(patterns, k)
-            self._cm.log(f"Logging test message with identifier {suffix}")
+            logging.log(f"Logging test message with identifier {suffix}")
         else:
             watch[watch_pref] = self._create_watcher(patterns, watch_pref)
 
         for node in self._cm.env["nodes"]:
             cmd = f"logger -p {self._cm.env['syslog_facility']}.info {prefix} {node} {suffix}"
-
-            (rc, _) = self._cm.rsh(node, cmd, synchronous=False, verbose=0)
-            if rc != 0:
-                self._cm.log(f"ERROR: Cannot execute remote command [{cmd}] on {node}")
+            self._cm.rsh.call_async(node, cmd)
 
         for k, w in watch.items():
             if watch_pref is None:
-                self._cm.log(f"Checking for test message in {k} logs")
+                logging.log(f"Checking for test message in {k} logs")
 
             w.look_for_all(silent=True)
             if not w.unmatched:
                 if watch_pref is None:
-                    self._cm.log(f"Found test message in {k} logs")
+                    logging.log(f"Found test message in {k} logs")
                     self._cm.env["log_kind"] = k
                 return True
 
             for regex in w.unmatched:
-                self._cm.log(f"Test message [{regex}] not found in {w.kind} logs")
+                logging.log(f"Test message [{regex}] not found in {w.kind} logs")
 
         return False
 
@@ -170,7 +161,7 @@ class LogAudit(ClusterAudit):
             time.sleep(60 * attempt)
 
         if attempt > max_attempts:
-            self._cm.log("ERROR: Cluster logging unrecoverable.")
+            logging.log("ERROR: Cluster logging unrecoverable.")
             passed = False
 
         return passed
@@ -213,9 +204,9 @@ class DiskAudit(ClusterAudit):
 
         self._cm.ns.wait_for_all_nodes(self._cm.env["nodes"])
         for node in self._cm.env["nodes"]:
-            (_, dfout) = self._cm.rsh(node, dfcmd, verbose=1)
+            (_, dfout) = self._cm.rsh.call(node, dfcmd, verbose=1)
             if not dfout:
-                self._cm.log(f"ERROR: Cannot execute remote df command [{dfcmd}] on {node}")
+                logging.log(f"ERROR: Cannot execute remote df command [{dfcmd}] on {node}")
                 continue
 
             dfout = dfout[0].strip()
@@ -225,17 +216,17 @@ class DiskAudit(ClusterAudit):
                 used_percent = int(used)
                 remaining_mb = int(remain)
             except (ValueError, TypeError):
-                self._cm.log(f"Warning: df output '{dfout}' from {node} was invalid [{used}, {remain}]")
+                logging.log(f"Warning: df output '{dfout}' from {node} was invalid [{used}, {remain}]")
             else:
                 if remaining_mb < 10 or used_percent > 95:
-                    self._cm.log(f"CRIT: Out of log disk space on {node} ({used_percent}% / {remaining_mb}MB)")
+                    logging.log(f"CRIT: Out of log disk space on {node} ({used_percent}% / {remaining_mb}MB)")
                     passed = False
 
                     if not should_continue(self._cm.env):
                         raise ValueError(f"Disk full on {node}")
 
                 elif remaining_mb < 100 or used_percent > 90:
-                    self._cm.log(f"WARN: Low on log disk space ({remaining_mb}MB) on {node}")
+                    logging.log(f"WARN: Low on log disk space ({remaining_mb}MB) on {node}")
 
         return passed
 
@@ -276,19 +267,21 @@ class FileAudit(ClusterAudit):
 
             found = True
             self.known.append(line)
-            self._cm.log(f"Warning: core file on {node}: {line}")
+            logging.log(f"Warning: core file on {node}: {line}")
 
         return found
 
     def _find_core_with_coredumpctl(self, node):
         """Use coredumpctl to find core dumps on the given node."""
-        (_, lsout) = self._cm.rsh(node, "coredumpctl --no-legend --no-pager")
+        (_, lsout) = self._cm.rsh.call(node, "coredumpctl --no-legend --no-pager")
         return self._output_has_core(lsout, node)
 
-    def _find_core_on_fs(self, node, paths):
-        """Check for core dumps on the given node, under any of the given paths."""
-        (_, lsout) = self._cm.rsh(node, f"ls -al {' '.join(paths)} | grep core.[0-9]",
-                                  verbose=1)
+    def _find_core_on_fs(self, node):
+        """Check for Pacemaker and Corosync core dumps on the given node."""
+        paths = ["/var/lib/pacemaker/cores/*", "/var/lib/corosync"]
+
+        (_, lsout) = self._cm.rsh.call(node, f"ls -al {' '.join(paths)} | grep core.[0-9]",
+                                       verbose=1)
         return self._output_has_core(lsout, node)
 
     def __call__(self):
@@ -313,30 +306,29 @@ class FileAudit(ClusterAudit):
             #
             # To handle the last two cases, check the other filesystem locations.
             if not found:
-                found = self._find_core_on_fs(node, ["/var/lib/pacemaker/cores/*",
-                                                     "/var/lib/corosync"])
+                found = self._find_core_on_fs(node)
                 if found:
                     passed = False
 
             if self._cm.expected_status.get(node) == "down":
                 clean = False
-                (_, lsout) = self._cm.rsh(node, "ls -al /dev/shm | grep qb-", verbose=1)
+                (_, lsout) = self._cm.rsh.call(node, "ls -al /dev/shm | grep qb-", verbose=1)
 
                 for line in lsout:
                     passed = False
                     clean = True
-                    self._cm.log(f"Warning: Stale IPC file on {node}: {line}")
+                    logging.log(f"Warning: Stale IPC file on {node}: {line}")
 
                 if clean:
-                    (_, lsout) = self._cm.rsh(node, "ps axf | grep -e pacemaker -e corosync", verbose=1)
+                    (_, lsout) = self._cm.rsh.call(node, "ps axf | grep -e pacemaker -e corosync", verbose=1)
 
                     for line in lsout:
-                        self._cm.debug(f"ps[{node}]: {line}")
+                        logging.debug(f"ps[{node}]: {line}")
 
-                    self._cm.rsh(node, "rm -rf /dev/shm/qb-*")
+                    self._cm.rsh.call(node, "rm -rf /dev/shm/qb-*")
 
             else:
-                self._cm.debug(f"Skipping {node}")
+                logging.debug(f"Skipping {node}")
 
         return passed
 
@@ -451,43 +443,49 @@ class PrimitiveAudit(ClusterAudit):
 
     def _audit_resource(self, resource, quorum):
         """Perform the audit of a single resource."""
-        rc = True
         active = self._cm.resource_location(resource.id)
 
         if len(active) == 1:
             if quorum:
                 self.debug(f"Resource {resource.id} active on {active!r}")
+                return True
 
-            elif resource.needs_quorum == 1:
-                self._cm.log(f"Resource {resource.id} active without quorum: {active!r}")
-                rc = False
+            if resource.needs_quorum == 1:
+                logging.log(f"Resource {resource.id} active without quorum: {active!r}")
+                return False
 
-        elif not resource.managed:
-            self._cm.log(f"Resource {resource.id} not managed. Active on {active!r}")
+            return True
 
-        elif not resource.unique:
+        if not resource.managed:
+            logging.log(f"Resource {resource.id} not managed. Active on {active!r}")
+            return True
+
+        if not resource.unique:
             # TODO: Figure out a clever way to actually audit these resource types
             if len(active) > 1:
                 self.debug(f"Non-unique resource {resource.id} is active on: {active!r}")
             else:
                 self.debug(f"Non-unique resource {resource.id} is not active")
 
-        elif len(active) > 1:
-            self._cm.log(f"Resource {resource.id} is active multiple times: {active!r}")
-            rc = False
+            return True
 
-        elif resource.orphan:
+        if len(active) > 1:
+            logging.log(f"Resource {resource.id} is active multiple times: {active!r}")
+            return False
+
+        if resource.orphan:
             self.debug(f"Resource {resource.id} is an inactive orphan")
+            return True
 
-        elif not self._inactive_nodes:
-            self._cm.log(f"WARN: Resource {resource.id} not served anywhere")
-            rc = False
+        if not self._inactive_nodes:
+            logging.log(f"WARN: Resource {resource.id} not served anywhere")
+            return False
 
-        elif quorum or not resource.needs_quorum:
+        if quorum or not resource.needs_quorum:
             self.debug(f"Resource {resource.id} not served anywhere "
                        f"(Inactive nodes: {self._inactive_nodes!r})")
 
-        return rc
+        return True
 
     def _setup(self):
         """
@@ -511,8 +509,8 @@ class PrimitiveAudit(ClusterAudit):
             self.debug(f"No nodes active - skipping {self.name}")
             return False
 
-        (_, lines) = self._cm.rsh(self._target, "crm_resource --list-cts",
-                                  verbose=1)
+        (_, lines) = self._cm.rsh.call(self._target, "crm_resource --list-cts",
+                                       verbose=1)
 
         for line in lines:
             if re.search("^Resource", line):
@@ -520,7 +518,7 @@ class PrimitiveAudit(ClusterAudit):
             elif re.search("^Constraint", line):
                 self._constraints.append(AuditConstraint(self._cm, line))
             else:
-                self._cm.log(f"Unknown entry: {line}")
+                logging.log(f"Unknown entry: {line}")
 
         return True
 
@@ -532,7 +530,7 @@ class PrimitiveAudit(ClusterAudit):
             return passed
 
         primitives = [r for r in self._resources if r.type == "primitive"]
-        quorum = self._cm.has_quorum(None)
+        quorum = self._cm.has_quorum()
 
         for primitive in primitives:
             if not self._audit_resource(primitive, quorum):
@@ -592,7 +590,7 @@ class GroupAudit(PrimitiveAudit):
 
                 if len(nodes) > 1:
                     passed = False
-                    self._cm.log(f"Child {child.id} of {group.id} is active more than once: {nodes!r}")
+                    logging.log(f"Child {child.id} of {group.id} is active more than once: {nodes!r}")
 
                 elif not nodes:
                     # Groups are allowed to be partially active
@@ -602,8 +600,8 @@ class GroupAudit(PrimitiveAudit):
 
                 elif nodes[0] != group_location:
                     passed = False
-                    self._cm.log(f"Child {child.id} of {group.id} is active on the wrong "
-                                 f"node ({nodes[0]}) expected {group_location}")
+                    logging.log(f"Child {child.id} of {group.id} is active on the wrong "
+                                f"node ({nodes[0]}) expected {group_location}")
                 else:
                     self.debug(f"Child {child.id} of {group.id} is active on {nodes[0]}")
 
@@ -670,9 +668,9 @@ class ColocationAudit(PrimitiveAudit):
 
     def _crm_location(self, resource):
         """Return a list of cluster nodes where a given resource is running."""
-        (rc, lines) = self._cm.rsh(self._target,
-                                   f"crm_resource --locate -r {resource} -Q",
-                                   verbose=1)
+        (rc, lines) = self._cm.rsh.call(self._target,
+                                        f"crm_resource --locate -r {resource} -Q",
+                                        verbose=1)
         hosts = []
 
         if rc == 0:
@@ -701,8 +699,8 @@ class ColocationAudit(PrimitiveAudit):
                 for node in source:
                     if node not in target:
                         passed = False
-                        self._cm.log(f"Colocation audit ({coloc.id}): {coloc.rsc} running "
-                                     f"on {node} (not in {target!r})")
+                        logging.log(f"Colocation audit ({coloc.id}): {coloc.rsc} running "
+                                    f"on {node} (not in {target!r})")
                     else:
                         self.debug(f"Colocation audit ({coloc.id}): {coloc.rsc} running "
                                    f"on {node} (in {target!r})")
@@ -745,18 +743,18 @@ class ControllerStateAudit(ClusterAudit):
 
         if len(unstable_list) > 0:
             passed = False
-            self._cm.log(f"Cluster is not stable: {len(unstable_list)} (of "
-                         f"{self._cm.upcount()}): {unstable_list!r}")
+            logging.log(f"Cluster is not stable: {len(unstable_list)} (of "
+                        f"{self._cm.upcount()}): {unstable_list!r}")
 
         if up_are_down > 0:
             passed = False
-            self._cm.log(f"{up_are_down} (of {len(self._cm.env['nodes'])}) nodes "
-                         "expected to be up were down.")
+            logging.log(f"{up_are_down} (of {len(self._cm.env['nodes'])}) nodes "
+                        "expected to be up were down.")
 
         if down_are_up > 0:
             passed = False
-            self._cm.log(f"{down_are_up} (of {len(self._cm.env['nodes'])}) nodes "
-                         "expected to be down were up.")
+            logging.log(f"{down_are_up} (of {len(self._cm.env['nodes'])}) nodes "
+                        "expected to be down were up.")
 
         return passed
 
@@ -811,7 +809,7 @@ class CIBAudit(ClusterAudit):
             node_xml = self._store_remote_cib(node, node0)
 
             if node_xml is None:
-                self._cm.log(f"Could not perform audit: No configuration from {node}")
+                logging.log(f"Could not perform audit: No configuration from {node}")
                 passed = False
 
             elif node0 is None:
@@ -819,15 +817,15 @@ class CIBAudit(ClusterAudit):
                 node0_xml = node_xml
 
             elif node0_xml is None:
-                self._cm.log(f"Could not perform audit: No configuration from {node0}")
+                logging.log(f"Could not perform audit: No configuration from {node0}")
                 passed = False
 
             else:
-                (rc, result) = self._cm.rsh(
+                (rc, result) = self._cm.rsh.call(
                     node0, f"crm_diff -VV -cf --new {node_xml} --original {node0_xml}", verbose=1)
 
                 if rc != 0:
-                    self._cm.log(f"Diff between {node0_xml} and {node_xml} failed: {rc}")
+                    logging.log(f"Diff between {node0_xml} and {node_xml} failed: {rc}")
                     passed = False
 
                 for line in result:
@@ -850,17 +848,17 @@ class CIBAudit(ClusterAudit):
         if not target:
             target = node
 
-        (rc, lines) = self._cm.rsh(node, self._cm.templates["CibQuery"], verbose=1)
+        (rc, lines) = self._cm.rsh.call(node, self._cm.templates["CibQuery"], verbose=1)
         if rc != 0:
-            self._cm.log("Could not retrieve configuration")
+            logging.log("Could not retrieve configuration")
             return None
 
-        self._cm.rsh("localhost", f"rm -f {filename}")
+        self._cm.rsh.call("localhost", f"rm -f {filename}")
         for line in lines:
-            self._cm.rsh("localhost", f"echo \'{line[:-1]}\' >> {filename}", verbose=0)
+            self._cm.rsh.call("localhost", f"echo \'{line[:-1]}\' >> {filename}", verbose=0)
 
-        if self._cm.rsh.copy(filename, f"root@{target}:{filename}", silent=True) != 0:
-            self._cm.log("Could not store configuration")
+        if self._cm.rsh.copy(filename, f"root@{target}:{filename}") != 0:
+            logging.log("Could not store configuration")
             return None
 
         return filename
@@ -914,11 +912,11 @@ class PartitionAudit(ClusterAudit):
         self._cm.cluster_stable(double_check=True)
 
         if len(ccm_partitions) != self._cm.partitions_expected:
-            self._cm.log(f"ERROR: {len(ccm_partitions)} cluster partitions detected:")
+            logging.log(f"ERROR: {len(ccm_partitions)} cluster partitions detected:")
             passed = False
 
             for partition in ccm_partitions:
-                self._cm.log(f"\t {partition}")
+                logging.log(f"\t {partition}")
 
         for partition in ccm_partitions:
             if self._audit_partition(partition) == 0:
@@ -955,18 +953,18 @@ class PartitionAudit(ClusterAudit):
         self.debug(f"Auditing partition: {partition}")
         for node in node_list:
             if self._cm.expected_status[node] != "up":
-                self._cm.log(f"Warn: Node {node} appeared out of nowhere")
+                logging.log(f"Warn: Node {node} appeared out of nowhere")
                 self._cm.expected_status[node] = "up"
                 # not in itself a reason to fail the audit (not what we're
                 #  checking for in this audit)
 
-            (_, out) = self._cm.rsh(node, self._cm.templates["StatusCmd"] % node, verbose=1)
+            (_, out) = self._cm.rsh.call(node, self._cm.templates["StatusCmd"] % node, verbose=1)
             self._node_state[node] = out[0].strip()
 
-            (_, out) = self._cm.rsh(node, self._cm.templates["EpochCmd"], verbose=1)
+            (_, out) = self._cm.rsh.call(node, self._cm.templates["EpochCmd"], verbose=1)
             self._node_epoch[node] = out[0].strip()
 
-            (_, out) = self._cm.rsh(node, self._cm.templates["QuorumCmd"], verbose=1)
+            (_, out) = self._cm.rsh.call(node, self._cm.templates["QuorumCmd"], verbose=1)
             self._node_quorum[node] = out[0].strip()
 
             self.debug(f"Node {node}: {self._node_state[node]} - {self._node_epoch[node]} - {self._node_quorum[node]}.")
@@ -975,7 +973,7 @@ class PartitionAudit(ClusterAudit):
             self._node_quorum[node] = self._trim_string(self._node_quorum[node])
 
             if not self._node_epoch[node]:
-                self._cm.log(f"Warn: Node {node} disappeared: can't determine epoch")
+                logging.log(f"Warn: Node {node} disappeared: can't determine epoch")
                 self._cm.expected_status[node] = "down"
                 # not in itself a reason to fail the audit (not what we're
                 #  checking for in this audit)
@@ -983,7 +981,7 @@ class PartitionAudit(ClusterAudit):
                 lowest_epoch = self._node_epoch[node]
 
         if not lowest_epoch:
-            self._cm.log(f"Lowest epoch not determined in {partition}")
+            logging.log(f"Lowest epoch not determined in {partition}")
             passed = False
 
         for node in node_list:
@@ -999,22 +997,22 @@ class PartitionAudit(ClusterAudit):
                 elif not lowest_epoch:
                     self.debug(f"Check on {node} ignored: no lowest epoch")
                 else:
-                    self._cm.log(f"DC {node} is not the oldest node "
-                                 f"({self._node_epoch[node]} vs. {lowest_epoch})")
+                    logging.log(f"DC {node} is not the oldest node "
+                                f"({self._node_epoch[node]} vs. {lowest_epoch})")
                     passed = False
 
         if not dc_found:
-            self._cm.log(f"DC not found on any of the {len(dc_allowed_list)} allowed "
-                         f"nodes: {dc_allowed_list} (of {node_list})")
+            logging.log(f"DC not found on any of the {len(dc_allowed_list)} allowed "
+                        f"nodes: {dc_allowed_list} (of {node_list})")
 
         elif len(dc_found) > 1:
-            self._cm.log(f"{len(dc_found)} DCs ({dc_found}) found in cluster partition: {node_list}")
+            logging.log(f"{len(dc_found)} DCs ({dc_found}) found in cluster partition: {node_list}")
             passed = False
 
         if not passed:
             for node in node_list:
                 if self._cm.expected_status[node] == "up":
-                    self._cm.log(f"epoch {self._node_epoch[node]} : {self._node_state[node]}")
+                    logging.log(f"epoch {self._node_epoch[node]} : {self._node_state[node]}")
 
         return passed
 

@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2025 the Pacemaker project contributors
+ * Copyright 2004-2026 the Pacemaker project contributors
  *
  * The version control history for this file may have further details.
  *
@@ -11,7 +11,7 @@
 
 #include <stdbool.h>
 
-#include <qb/qbdefs.h>              // QB_ABS()
+#include <glib.h>                   // g_*, G*, ABS
 
 #include <crm/common/xml.h>
 
@@ -168,7 +168,7 @@ struct member_data {
  * \param[in,out] user_data  Member data (struct member_data *)
  */
 static void
-member_internal_constraints(gpointer data, gpointer user_data)
+member_internal_constraints(void *data, void *user_data)
 {
     pcmk_resource_t *member = (pcmk_resource_t *) data;
     struct member_data *member_data = (struct member_data *) user_data;
@@ -422,7 +422,7 @@ colocate_group_with(pcmk_resource_t *dependent, const pcmk_resource_t *primary,
                         colocation->id, dependent->id,
                         pcmk_readable_score(dependent->priv->priority),
                         ((priority_delta > 0)? "adding" : "subtracting"),
-                        QB_ABS(priority_delta));
+                        ABS(priority_delta));
     }
     return priority_delta;
 }
@@ -747,7 +747,7 @@ pcmk__group_colocated_resources(const pcmk_resource_t *rsc,
          * add every child's colocated resources to the list. The first and last
          * members will include the group's own colocations.
          */
-        colocated_rscs = g_list_prepend(colocated_rscs, (gpointer) rsc);
+        colocated_rscs = g_list_prepend(colocated_rscs, (void *) rsc);
 
         for (const GList *iter = rsc->priv->children;
              iter != NULL; iter = iter->next) {

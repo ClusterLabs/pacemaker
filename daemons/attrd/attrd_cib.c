@@ -27,21 +27,20 @@ static int last_cib_op_done = 0;
 static void write_attribute(attribute_t *a, bool ignore_delay);
 
 static void
-attrd_cib_destroy_cb(gpointer user_data)
+attrd_cib_destroy_cb(void *user_data)
 {
     cib_t *cib = user_data;
 
     cib->cmds->signoff(cib);
 
-    if (attrd_shutting_down()) {
+    if (attrd.shutting_down) {
         pcmk__info("Disconnected from the CIB manager");
-
-    } else {
-        // @TODO This should trigger a reconnect, not a shutdown
-        pcmk__crit("Lost connection to the CIB manager, shutting down");
-        attrd_exit_status = CRM_EX_DISCONNECT;
-        attrd_shutdown(0);
+        return;
     }
+
+    // @TODO This should trigger a reconnect, not a shutdown
+    pcmk__crit("Lost connection to the CIB manager, shutting down");
+    pcmk__daemon_quit(&attrd, CRM_EX_DISCONNECT);
 }
 
 static void
@@ -56,7 +55,7 @@ attrd_cib_updated_cb(const char *event, xmlNode *msg)
     }
 
     if (pcmk__cib_element_in_patchset(patchset, PCMK_XE_ALERTS)) {
-        if (attrd_shutting_down()) {
+        if (attrd.shutting_down) {
             pcmk__debug("Ignoring alerts change in CIB during shutdown");
         } else {
             mainloop_set_trigger(attrd_config_read);
@@ -81,7 +80,7 @@ attrd_cib_updated_cb(const char *event, xmlNode *msg)
     if (status_changed
         || pcmk__cib_element_in_patchset(patchset, PCMK_XE_NODES)) {
 
-        if (attrd_shutting_down()) {
+        if (attrd.shutting_down) {
             pcmk__debug("Ignoring node change in CIB during shutdown");
             return;
         }
@@ -154,7 +153,10 @@ cleanup:
 void
 attrd_cib_disconnect(void)
 {
-    CRM_CHECK(the_cib != NULL, return);
+    if (the_cib == NULL) {
+        return;
+    }
+
     the_cib->cmds->del_notify_callback(the_cib, PCMK__VALUE_CIB_DIFF_NOTIFY,
                                        attrd_cib_updated_cb);
     cib__clean_up_connection(&the_cib);
@@ -235,12 +237,12 @@ attrd_cib_init(void)
 }
 
 static gboolean
-attribute_timer_cb(gpointer data)
+attribute_timer_cb(void *data)
 {
     attribute_t *a = data;
     pcmk__trace("Dampen interval expired for %s", a->id);
     attrd_write_or_elect_attribute(a);
-    return FALSE;
+    return G_SOURCE_REMOVE;
 }
 
 static void
@@ -270,7 +272,7 @@ attrd_cib_callback(xmlNode *msg, int call_id, int rc, xmlNode *output, void *use
             last_cib_op_done = call_id;
             if (a->timer && !a->timeout_ms) {
                 // Remove temporary dampening for failed writes
-                g_clear_pointer(&a->timer, mainloop_timer_del);
+                g_clear_pointer(&a->timer, pcmk__main_loop_timer_free);
             }
             break;
 
@@ -287,7 +289,7 @@ attrd_cib_callback(xmlNode *msg, int call_id, int rc, xmlNode *output, void *use
                call_id, a->id, pcmk_strerror(rc), rc);
 
     g_hash_table_iter_init(&iter, a->values);
-    while (g_hash_table_iter_next(&iter, (gpointer *) & peer, (gpointer *) & v)) {
+    while (g_hash_table_iter_next(&iter, (void **) &peer, (void **) &v)) {
         if (rc == pcmk_ok) {
             pcmk__info("* Wrote %s[%s]=%s", a->id, peer,
                        pcmk__s(v->requested, "(unset)"));
@@ -319,10 +321,10 @@ attrd_cib_callback(xmlNode *msg, int call_id, int rc, xmlNode *output, void *use
          */
         } else if (a->timer) {
             // Attribute has a dampening value, so use that as delay
-            if (!mainloop_timer_running(a->timer)) {
+            if (!pcmk__main_loop_timer_running(a->timer)) {
                 pcmk__trace("Delayed re-attempted write for %s by %s",
                             name, pcmk__readable_interval(a->timeout_ms));
-                mainloop_timer_start(a->timer);
+                pcmk__main_loop_timer_start(a->timer);
             }
         } else {
             /* Set a temporary dampening of 2 seconds (timer will continue
@@ -330,7 +332,7 @@ attrd_cib_callback(xmlNode *msg, int call_id, int rc, xmlNode *output, void *use
              * write succeeds).
              */
             a->timer = attrd_add_timer(a->id, 2000, a);
-            mainloop_timer_start(a->timer);
+            pcmk__main_loop_timer_start(a->timer);
         }
     }
 }
@@ -447,7 +449,7 @@ send_alert_attributes_value(attribute_t *a, GHashTable *t)
 
     g_hash_table_iter_init(&vIter, t);
 
-    while (g_hash_table_iter_next(&vIter, NULL, (gpointer *) & at)) {
+    while (g_hash_table_iter_next(&vIter, NULL, (void **) &at)) {
         const char *node_xml_id = attrd_get_node_xml_id(at->nodename);
         const char *failed_s = NULL;
 
@@ -489,10 +491,10 @@ set_alert_attribute_value(GHashTable *t, attribute_value_t *v)
     g_hash_table_replace(t, a_v->nodename, a_v);
 }
 
-mainloop_timer_t *
+pcmk__main_loop_timer_t *
 attrd_add_timer(const char *id, int timeout_ms, attribute_t *attr)
 {
-   return mainloop_timer_add(id, timeout_ms, FALSE, attribute_timer_cb, attr);
+   return pcmk__main_loop_timer_new(id, timeout_ms, attribute_timer_cb, attr);
 }
 
 /*!
@@ -518,32 +520,34 @@ write_attribute(attribute_t *a, bool ignore_delay)
     }
 
     // Private attributes (or any in standalone mode) are not written to the CIB
-    if (stand_alone || pcmk__is_set(a->flags, attrd_attr_is_private)) {
+    if (attrd.stand_alone || pcmk__is_set(a->flags, attrd_attr_is_private)) {
         should_write = false;
     }
 
     /* If this attribute will be written to the CIB ... */
     if (should_write) {
         /* Defer the write if now's not a good time */
-        if (a->update && (a->update < last_cib_op_done)) {
+        if (a->update != 0) {
+            if (a->update >= last_cib_op_done) {
+                pcmk__info("Write out of '%s' delayed: update %d in progress",
+                           a->id, a->update);
+                goto done;
+            }
+
             pcmk__info("Write out of '%s' continuing: update %d considered "
-                       "lost",
-                       a->id, a->update);
+                       "lost", a->id, a->update);
             a->update = 0; // Don't log this message again
 
-        } else if (a->update) {
-            pcmk__info("Write out of '%s' delayed: update %d in progress",
-                       a->id, a->update);
-            goto done;
+        } else if ((a->timer != NULL)
+                   && pcmk__main_loop_timer_running(a->timer)) {
 
-        } else if (mainloop_timer_running(a->timer)) {
-            if (ignore_delay) {
-                mainloop_timer_stop(a->timer);
-                pcmk__debug("Overriding '%s' write delay", a->id);
-            } else {
+            if (!ignore_delay) {
                 pcmk__info("Delaying write of '%s'", a->id);
                 goto done;
             }
+
+            pcmk__main_loop_timer_stop(a->timer);
+            pcmk__debug("Overriding '%s' write delay", a->id);
         }
 
         // Initiate a transaction for all the peer value updates
@@ -572,7 +576,7 @@ write_attribute(attribute_t *a, bool ignore_delay)
 
     /* Iterate over each peer value of this attribute */
     g_hash_table_iter_init(&iter, a->values);
-    while (g_hash_table_iter_next(&iter, NULL, (gpointer *) &v)) {
+    while (g_hash_table_iter_next(&iter, NULL, (void **) &v)) {
         const char *node_xml_id = NULL;
         const char *prev_xml_id = NULL;
 
@@ -640,7 +644,7 @@ write_attribute(attribute_t *a, bool ignore_delay)
         set_alert_attribute_value(alert_attribute_value, v);
 
         // Save this value so we can log it when write completes
-        pcmk__str_update(&(v->requested), v->current);
+        pcmk__str_update(&v->requested, v->current);
     }
 
     if (private_updates) {
@@ -692,7 +696,7 @@ attrd_write_attributes(uint32_t options)
     pcmk__debug("Writing out %s attributes",
                 pcmk__is_set(options, attrd_write_all)? "all" : "changed");
     g_hash_table_iter_init(&iter, attributes);
-    while (g_hash_table_iter_next(&iter, NULL, (gpointer *) & a)) {
+    while (g_hash_table_iter_next(&iter, NULL, (void **) &a)) {
         if (!pcmk__is_set(options, attrd_write_all)
             && pcmk__is_set(a->flags, attrd_attr_node_unknown)) {
             // Try writing this attribute again, in case peer ID was learned

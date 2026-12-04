@@ -17,7 +17,7 @@
 #include <time.h>                   // time, time_t
 #include <unistd.h>                 // close
 
-#include <glib.h>                   // gpointer, gboolean, g_list_foreach
+#include <glib.h>                   // gboolean, g_*, G_*
 #include <gnutls/gnutls.h>          // gnutls_deinit, gnutls_bye
 #include <libxml/tree.h>            // xmlNode
 #include <qb/qblog.h>               // QB_XS
@@ -201,9 +201,7 @@ cib_remote_perform_op(cib_t *cib, const char *op, const char *host,
         /* do nothing more */
 
     } else if (!(call_options & cib_discard_reply)) {
-        xmlNode *wrapper = pcmk__xe_first_child(op_reply, PCMK__XE_CIB_CALLDATA,
-                                                NULL, NULL);
-        xmlNode *tmp = pcmk__xe_first_child(wrapper, NULL, NULL, NULL);
+        xmlNode *tmp = cib__get_calldata(op_reply);
 
         if (tmp == NULL) {
             pcmk__trace("No output in reply to \"%s\" command %d", op,
@@ -219,7 +217,7 @@ cib_remote_perform_op(cib_t *cib, const char *op, const char *host,
 }
 
 static int
-cib_remote_callback_dispatch(gpointer user_data)
+cib_remote_callback_dispatch(void *user_data)
 {
     int rc;
     cib_t *cib = user_data;
@@ -284,7 +282,7 @@ cib_remote_callback_dispatch(gpointer user_data)
 }
 
 static int
-cib_remote_command_dispatch(gpointer user_data)
+cib_remote_command_dispatch(void *user_data)
 {
     int rc;
     cib_t *cib = user_data;
@@ -360,7 +358,7 @@ cib_tls_close(cib_t *cib)
 }
 
 static void
-cib_remote_connection_destroy(gpointer user_data)
+cib_remote_connection_destroy(void *user_data)
 {
     pcmk__err("Connection destroyed");
     cib_tls_close(user_data);
@@ -473,7 +471,7 @@ cib_tls_signon(cib_t *cib, pcmk__remote_t *connection, gboolean event_channel)
     connection->tcp_socket = -1;
     connection->tls_session = NULL;
     rc = pcmk__connect_remote(private->server, private->port, 0, NULL,
-                              &(connection->tcp_socket), NULL, NULL);
+                              &connection->tcp_socket, NULL, NULL);
     if (rc != pcmk_rc_ok) {
         pcmk__info("Remote connection to %s:%d failed: %s " QB_XS " rc=%d",
                    private->server, private->port, pcmk_rc_str(rc), rc);
@@ -507,12 +505,10 @@ cib_tls_signon(cib_t *cib, pcmk__remote_t *connection, gboolean event_channel)
 
     /* login to server */
     login = pcmk__xe_create(NULL, PCMK__XE_CIB_COMMAND);
-    pcmk__xe_set_props(login,
-                       PCMK_XA_OP, "authenticate",
-                       PCMK_XA_USER, private->user,
-                       PCMK__XA_PASSWORD, private->passwd,
-                       PCMK__XA_HIDDEN, PCMK__VALUE_PASSWORD,
-                       NULL);
+    pcmk__xe_set(login, PCMK_XA_OP, "authenticate");
+    pcmk__xe_set(login, PCMK_XA_USER, private->user);
+    pcmk__xe_set(login, PCMK__XA_PASSWORD, private->passwd);
+    pcmk__xe_set(login, PCMK__XA_HIDDEN, PCMK__VALUE_PASSWORD);
 
     pcmk__remote_send_xml(connection, login);
     pcmk__xml_free(login);
@@ -586,9 +582,10 @@ cib_remote_signon(cib_t *cib, const char *name, enum cib_conn_type type)
             /* If no pcmk__output_t is set, just assume that a text prompt
              * is good enough.
              */
-            pcmk__text_prompt("Password", false, &(private->passwd));
+            pcmk__text_prompt("Password", &private->passwd);
+
         } else {
-            private->out->prompt("Password", false, &(private->passwd));
+            private->out->prompt("Password", &private->passwd);
         }
     }
 
@@ -597,12 +594,12 @@ cib_remote_signon(cib_t *cib, const char *name, enum cib_conn_type type)
         goto done;
     }
 
-    rc = cib_tls_signon(cib, &(private->command), FALSE);
+    rc = cib_tls_signon(cib, &private->command, false);
     if (rc != pcmk_ok) {
         goto done;
     }
 
-    rc = cib_tls_signon(cib, &(private->callback), TRUE);
+    rc = cib_tls_signon(cib, &private->callback, true);
 
 done:
     if (rc == pcmk_ok) {
@@ -673,7 +670,7 @@ cib_remote_register_notification(cib_t * cib, const char *callback, int enabled)
 }
 
 static int
-cib_remote_set_connection_dnotify(cib_t * cib, void (*dnotify) (gpointer user_data))
+cib_remote_set_connection_dnotify(cib_t *cib, void (*dnotify)(void *user_data))
 {
     return -EPROTONOSUPPORT;
 }
@@ -716,19 +713,9 @@ cib_t *
 cib_remote_new(const char *server, const char *user, const char *passwd, int port,
                gboolean encrypted)
 {
-    cib_remote_opaque_t *private = NULL;
     cib_t *cib = cib_new_variant();
-
-    if (cib == NULL) {
-        return NULL;
-    }
-
-    private = calloc(1, sizeof(cib_remote_opaque_t));
-
-    if (private == NULL) {
-        free(cib);
-        return NULL;
-    }
+    cib_remote_opaque_t *private =
+        pcmk__assert_alloc(1, sizeof(cib_remote_opaque_t));
 
     cib->variant = cib_remote;
     cib->variant_opaque = private;

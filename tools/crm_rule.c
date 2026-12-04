@@ -1,5 +1,5 @@
 /*
- * Copyright 2019-2025 the Pacemaker project contributors
+ * Copyright 2019-2026 the Pacemaker project contributors
  *
  * The version control history for this file may have further details.
  *
@@ -20,13 +20,6 @@
 
 #define SUMMARY "evaluate rules from the Pacemaker configuration"
 
-static pcmk__supported_format_t formats[] = {
-    PCMK__SUPPORTED_FORMAT_NONE,
-    PCMK__SUPPORTED_FORMAT_TEXT,
-    PCMK__SUPPORTED_FORMAT_XML,
-    { NULL, NULL, NULL }
-};
-
 enum crm_rule_mode {
     crm_rule_mode_none,
     crm_rule_mode_check
@@ -41,7 +34,8 @@ struct {
     .mode = crm_rule_mode_none
 };
 
-static gboolean mode_cb(const gchar *option_name, const gchar *optarg, gpointer data, GError **error);
+static gboolean mode_cb(const char *option_name, const char *optarg, void *data,
+                        GError **error);
 
 static GOptionEntry mode_entries[] = {
     { "check", 'c', G_OPTION_FLAG_NO_ARG, G_OPTION_ARG_CALLBACK, mode_cb,
@@ -71,7 +65,8 @@ static GOptionEntry addl_entries[] = {
 };
 
 static gboolean
-mode_cb(const gchar *option_name, const gchar *optarg, gpointer data, GError **error) {
+mode_cb(const char *option_name, const char *optarg, void *data, GError **error)
+{
     if (strcmp(option_name, "c")) {
         options.mode = crm_rule_mode_check;
     }
@@ -112,7 +107,7 @@ main(int argc, char **argv)
     GOptionContext *context = build_arg_context(args, &output_group);
     gchar **processed_args = pcmk__cmdline_preproc(argv, "drX");
 
-    pcmk__register_formats(output_group, formats);
+    pcmk__register_formats(output_group, NULL);
     if (!g_option_context_parse_strv(context, &processed_args, &error)) {
         exit_code = CRM_EX_USAGE;
         goto done;
@@ -157,18 +152,10 @@ main(int argc, char **argv)
 
     /* Set up some defaults. */
     rule_date = crm_time_new(options.date);
-    if (rule_date == NULL) {
-        if (options.date != NULL) {
-            exit_code = CRM_EX_DATAERR;
-            g_set_error(&error, PCMK__EXITC_ERROR, exit_code,
-                        "Invalid date specified: '%s'", options.date);
-
-        } else {
-            // Should never happen
-            exit_code = CRM_EX_OSERR;
-            g_set_error(&error, PCMK__EXITC_ERROR, exit_code,
-                        "No --date given and can't determine current date");
-        }
+    if ((rule_date == NULL) || !pcmk__time_valid_year(rule_date->years)) {
+        exit_code = CRM_EX_DATAERR;
+        g_set_error(&error, PCMK__EXITC_ERROR, exit_code,
+                    "Invalid date specified: '%s'", options.date);
         goto done;
     }
 
@@ -212,7 +199,7 @@ done:
     g_strfreev(processed_args);
     pcmk__free_arg_context(context);
 
-    crm_time_free(rule_date);
+    free(rule_date);
     pcmk__xml_free(input);
 
     pcmk__output_and_clear_error(&error, out);

@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2025 the Pacemaker project contributors
+ * Copyright 2004-2026 the Pacemaker project contributors
  *
  * The version control history for this file may have further details.
  *
@@ -34,7 +34,8 @@ crmd_cs_dispatch(cpg_handle_t handle, const struct cpg_name *groupName,
                  uint32_t nodeid, uint32_t pid, void *msg, size_t msg_len)
 {
     const char *from = NULL;
-    char *data = pcmk__cpg_message_data(handle, nodeid, pid, msg, &from);
+    char *data = pcmk__cpg_message_data(handle, nodeid, pid, msg, msg_len,
+                                        &from);
     pcmk__node_status_t *peer = NULL;
     xmlNode *xml = NULL;
 
@@ -76,7 +77,7 @@ crmd_quorum_callback(unsigned long long seq, gboolean quorate)
 }
 
 static void
-crmd_cs_destroy(gpointer user_data)
+crmd_cs_destroy(void *user_data)
 {
     if (!pcmk__is_set(controld_globals.fsa_input_register, R_HA_DISCONNECTED)) {
         pcmk__crit("Lost connection to cluster layer, shutting down");

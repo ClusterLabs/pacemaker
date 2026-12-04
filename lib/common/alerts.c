@@ -11,6 +11,8 @@
 
 #include <stdbool.h>
 
+#include <glib.h>               // g_*, G*, MIN
+
 #include <crm/crm.h>
 #include <crm/lrmd.h>
 #include <crm/common/xml.h>
@@ -77,30 +79,6 @@ pcmk__free_alert(pcmk__alert_t *entry)
     }
 }
 
-/*!
- * \internal
- * \brief Duplicate an alert entry
- *
- * \param[in] entry  Alert entry to duplicate
- *
- * \return Duplicate of alert entry
- */
-pcmk__alert_t *
-pcmk__dup_alert(const pcmk__alert_t *entry)
-{
-    pcmk__alert_t *new_entry = pcmk__alert_new(entry->id, entry->path);
-
-    new_entry->timeout = entry->timeout;
-    new_entry->flags = entry->flags;
-    new_entry->envvars = pcmk__str_table_dup(entry->envvars);
-    new_entry->tstamp_format = pcmk__str_copy(entry->tstamp_format);
-    new_entry->recipient = pcmk__str_copy(entry->recipient);
-    if (entry->select_attribute_name) {
-        new_entry->select_attribute_name = g_strdupv(entry->select_attribute_name);
-    }
-    return new_entry;
-}
-
 void
 pcmk__add_alert_key(GHashTable *table, enum pcmk__alert_keys_e name,
                     const char *value)
@@ -142,7 +120,8 @@ pcmk__add_alert_key_int(GHashTable *table, enum pcmk__alert_keys_e name,
  * \return Standard Pacemaker return code
  */
 static int
-unpack_alert_options(xmlNode *xml, pcmk__alert_t *entry, guint *max_timeout)
+unpack_alert_options(xmlNode *xml, pcmk__alert_t *entry,
+                     unsigned int *max_timeout)
 {
     GHashTable *config_hash = pcmk__strkey_table(free, free);
     crm_time_t *now = crm_time_new(NULL);
@@ -155,7 +134,7 @@ unpack_alert_options(xmlNode *xml, pcmk__alert_t *entry, guint *max_timeout)
 
     pcmk__unpack_nvpair_blocks(xml, PCMK_XE_META_ATTRIBUTES, NULL, &rule_input,
                                config_hash, NULL, xml->doc);
-    crm_time_free(now);
+    free(now);
 
     value = g_hash_table_lookup(config_hash, PCMK_META_ENABLED);
     if ((value != NULL) && !pcmk__is_true(value)) {
@@ -183,7 +162,7 @@ unpack_alert_options(xmlNode *xml, pcmk__alert_t *entry, guint *max_timeout)
             }
 
         } else {
-            entry->timeout = (int) QB_MIN(timeout_ms, INT_MAX);
+            entry->timeout = (int) MIN(timeout_ms, INT_MAX);
             pcmk__trace("Alert %s uses timeout of %s", entry->id,
                         pcmk__readable_interval(entry->timeout));
         }
@@ -334,7 +313,7 @@ unpack_alert_filter(xmlNode *xml, pcmk__alert_t *entry)
  * \return Standard Pacemaker return code
  */
 static int
-unpack_alert(xmlNode *alert, pcmk__alert_t *entry, guint *max_timeout)
+unpack_alert(xmlNode *alert, pcmk__alert_t *entry, unsigned int *max_timeout)
 {
     int rc = pcmk_rc_ok;
 
@@ -344,6 +323,34 @@ unpack_alert(xmlNode *alert, pcmk__alert_t *entry, guint *max_timeout)
         unpack_alert_filter(alert, entry);
     }
     return rc;
+}
+
+/*!
+ * \internal
+ * \brief Copy an alert entry
+ *
+ * This creates a deep copy of \p entry, except that the new object's
+ * \c recipient field is copied from \p recipient instead of from \p entry.
+ * \p recipient is a \c PCMK_XE_RECIPIENT element, and its \c PCMK_XA_VALUE
+ * attribute is copied as the new object's \c recipient field.
+ *
+ * \param[in] entry      Alert entry to copy
+ * \param[in] recipient  Recipient XML
+ *
+ * \return Copy of alert entry
+ */
+static pcmk__alert_t *
+copy_alert(const pcmk__alert_t *entry, const xmlNode *recipient)
+{
+    pcmk__alert_t *new_entry = pcmk__alert_new(entry->id, entry->path);
+
+    new_entry->tstamp_format = pcmk__str_copy(entry->tstamp_format);
+    new_entry->recipient = pcmk__xe_get_copy(recipient, PCMK_XA_VALUE);
+    new_entry->select_attribute_name = g_strdupv(entry->select_attribute_name);
+    new_entry->envvars = pcmk__str_table_dup(entry->envvars);
+    new_entry->timeout = entry->timeout;
+    new_entry->flags = entry->flags;
+    return new_entry;
 }
 
 /*!
@@ -359,7 +366,7 @@ pcmk__unpack_alerts(const xmlNode *alerts)
 {
     xmlNode *alert;
     pcmk__alert_t *entry;
-    guint max_timeout = 0U;
+    unsigned int max_timeout = 0;
     GList *alert_list = NULL;
 
     for (alert = pcmk__xe_first_child(alerts, PCMK_XE_ALERT, NULL, NULL);
@@ -405,12 +412,10 @@ pcmk__unpack_alerts(const xmlNode *alerts)
              recipient != NULL;
              recipient = pcmk__xe_next(recipient, PCMK_XE_RECIPIENT)) {
 
-            pcmk__alert_t *recipient_entry = pcmk__dup_alert(entry);
-            guint n_envvars = 0;
+            pcmk__alert_t *recipient_entry = copy_alert(entry, recipient);
+            unsigned int n_envvars = 0;
 
             recipients++;
-            recipient_entry->recipient = pcmk__xe_get_copy(recipient,
-                                                           PCMK_XA_VALUE);
 
             if (unpack_alert(recipient, recipient_entry,
                              &max_timeout) != pcmk_rc_ok) {

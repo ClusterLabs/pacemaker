@@ -22,14 +22,14 @@ noinst_HEADERS		= pe_status_private.h
 
 if BUILD_DEPRECATED_LIBS
 lib_LTLIBRARIES		+= libpe_rules.la
-libpe_rules_la_LDFLAGS	= -version-info 51:1:0
+libpe_rules_la_LDFLAGS	= -version-info 51:2:0
 libpe_rules_la_CFLAGS	= $(CFLAGS_HARDENED_LIB)
 libpe_rules_la_LDFLAGS	+= $(LDFLAGS_HARDENED_LIB)
 libpe_rules_la_LIBADD	= $(top_builddir)/lib/common/libcrmcommon.la
 libpe_rules_la_SOURCES	= rules_compat.c
 endif
 
-libpe_status_la_LDFLAGS	= -version-info 57:0:1
+libpe_status_la_LDFLAGS	= -version-info 57:1:1
 
 libpe_status_la_CFLAGS	= $(CFLAGS_HARDENED_LIB)
 libpe_status_la_LDFLAGS	+= $(LDFLAGS_HARDENED_LIB)
@@ -77,4 +77,3 @@ libpe_status_test_la_CFLAGS += -fno-inline
 
 libpe_status_test_la_LIBADD = $(top_builddir)/lib/common/libcrmcommon_test.la
 libpe_status_test_la_LIBADD += -lcmocka
-libpe_status_test_la_LIBADD += -lm

@@ -9,17 +9,32 @@
 
 #include <crm_internal.h>
 
-#include <stdbool.h>
-#include <stdio.h>
-#include <errno.h>
-#include <bzlib.h>
-#include <sys/stat.h>
-#include <sys/types.h>
+#include <errno.h>                  // EAGAIN, EINVAL, ENOMEM
+#include <inttypes.h>               // PRId32, uint16_t, uint32_t
+#include <limits.h>                 // UINT_MAX
+#include <stdbool.h>                // bool, false, true
+#include <stdlib.h>                 // NULL, free, calloc, size_t
+#include <string.h>                 // memcpy, strcmp, strndup
+#include <sys/stat.h>               // S_IRGRP, S_IRUSR, S_IWGRP
+#include <sys/types.h>              // gid_t, ssize_t, uid_t
+#include <sys/uio.h>                // iovec
 
-#include <crm/crm.h>
+#include <glib.h>                   // g_hash_table_*
+#include <gnutls/gnutls.h>          // gnutls_deinit
+#include <libxml/tree.h>            // xmlNode
+#include <qb/qbipc_common.h>        // qb_ipc_response_header
+#include <qb/qbipcs.h>              // qb_ipcs_*
+#include <qb/qblog.h>               // QB_XS
+
+#include <crm/common/ipc.h>         // crm_ipc_flags, pcmk_ipc_*
+#include <crm/common/logging.h>     // CRM_CHECK, CRM_LOG_ASSERT
+#include <crm/common/mainloop.h>    // mainloop_add_ipc_server
+#include <crm/common/results.h>     // crm_exit, pcmk_rc_*
 #include <crm/common/xml.h>
-#include <crm/common/ipc.h>
+#include <crm/crm.h>                // CRM_SYSTEM_CRMD
+
 #include "crmcommon_private.h"
+
 
 /* Evict clients whose event queue grows this large (by default) */
 #define PCMK_IPC_DEFAULT_QUEUE_MAX 500
@@ -32,7 +47,7 @@ static GHashTable *client_connections = NULL;
  *
  * \return Number of active IPC client connections
  */
-guint
+unsigned int
 pcmk__ipc_client_count(void)
 {
     return client_connections? g_hash_table_size(client_connections) : 0;
@@ -48,39 +63,47 @@ pcmk__ipc_client_count(void)
  * \note The parameters are the same as for g_hash_table_foreach().
  */
 void
-pcmk__foreach_ipc_client(GHFunc func, gpointer user_data)
+pcmk__foreach_ipc_client(GHFunc func, void *user_data)
 {
-    if ((func != NULL) && (client_connections != NULL)) {
-        g_hash_table_foreach(client_connections, func, user_data);
+    pcmk__assert(func != NULL);
+
+    if (client_connections == NULL) {
+        return;
     }
+
+    g_hash_table_foreach(client_connections, func, user_data);
 }
 
 pcmk__client_t *
 pcmk__find_client(const qb_ipcs_connection_t *c)
 {
-    if (client_connections) {
-        return g_hash_table_lookup(client_connections, c);
+    if (client_connections == NULL) {
+        pcmk__trace("No client found for %p", c);
+        return NULL;
     }
 
-    pcmk__trace("No client found for %p", c);
-    return NULL;
+    return g_hash_table_lookup(client_connections, c);
 }
 
 pcmk__client_t *
 pcmk__find_client_by_id(const char *id)
 {
-    if ((client_connections != NULL) && (id != NULL)) {
-        gpointer key;
-        pcmk__client_t *client = NULL;
-        GHashTableIter iter;
+    void *key = NULL;
+    pcmk__client_t *client = NULL;
+    GHashTableIter iter;
 
-        g_hash_table_iter_init(&iter, client_connections);
-        while (g_hash_table_iter_next(&iter, &key, (gpointer *) & client)) {
-            if (strcmp(client->id, id) == 0) {
-                return client;
-            }
+    if ((client_connections == NULL) || (id == NULL)) {
+        goto not_found;
+    }
+
+    g_hash_table_iter_init(&iter, client_connections);
+    while (g_hash_table_iter_next(&iter, &key, (void **) &client)) {
+        if (strcmp(client->id, id) == 0) {
+            return client;
         }
     }
+
+not_found:
     pcmk__trace("No client found with id='%s'", pcmk__s(id, ""));
     return NULL;
 }
@@ -99,30 +122,35 @@ pcmk__client_name(const pcmk__client_t *c)
 {
     if (c == NULL) {
         return "(unspecified)";
-
-    } else if (c->name != NULL) {
-        return c->name;
-
-    } else if (c->id != NULL) {
-        return c->id;
-
-    } else {
-        return "(unidentified)";
     }
+
+    if (c->name != NULL) {
+        return c->name;
+    }
+
+    if (c->id != NULL) {
+        return c->id;
+    }
+
+    return "(unidentified)";
 }
 
 void
 pcmk__client_cleanup(void)
 {
-    if (client_connections != NULL) {
-        int active = g_hash_table_size(client_connections);
+    int active = 0;
 
-        if (active > 0) {
-            pcmk__warn("Exiting with %d active IPC client%s", active,
-                       pcmk__plural_s(active));
-        }
-        g_clear_pointer(&client_connections, g_hash_table_destroy);
+    if (client_connections == NULL) {
+        return;
     }
+
+    active = g_hash_table_size(client_connections);
+
+    if (active > 0) {
+        pcmk__warn("Exiting with %d active IPC client%s", active,
+                   pcmk__plural_s(active));
+    }
+    g_clear_pointer(&client_connections, g_hash_table_destroy);
 }
 
 void
@@ -154,61 +182,57 @@ pcmk__drop_all_clients(qb_ipcs_service_t *service)
  * \brief Allocate a new pcmk__client_t object based on an IPC connection
  *
  * \param[in] c           IPC connection (NULL to allocate generic client)
- * \param[in] key         Connection table key (NULL to use sane default)
  * \param[in] uid_client  UID corresponding to c (ignored if c is NULL)
  *
  * \return Pointer to new pcmk__client_t (guaranteed not to be \c NULL)
  */
 static pcmk__client_t *
-client_from_connection(qb_ipcs_connection_t *c, void *key, uid_t uid_client)
+client_from_connection(qb_ipcs_connection_t *c, uid_t uid_client)
 {
     pcmk__client_t *client = pcmk__assert_alloc(1, sizeof(pcmk__client_t));
 
-    if (c) {
+    client->id = pcmk__generate_uuid();
+
+    if (c != NULL) {
         client->user = pcmk__uid2username(uid_client);
+
         if (client->user == NULL) {
             client->user = pcmk__str_copy("#unprivileged");
             pcmk__err("Unable to enforce ACLs for user ID %d, assuming "
-                      "unprivileged",
-                      uid_client);
+                      "unprivileged", uid_client);
         }
+
         client->ipcs = c;
         pcmk__set_client_flags(client, pcmk__client_ipc);
         client->pid = pcmk__client_pid(c);
-        if (key == NULL) {
-            key = c;
-        }
     }
 
-    client->id = pcmk__generate_uuid();
-    if (key == NULL) {
-        key = client->id;
-    }
     if (client_connections == NULL) {
-        pcmk__trace("Creating IPC client table");
         client_connections = g_hash_table_new(g_direct_hash, g_direct_equal);
     }
-    g_hash_table_insert(client_connections, key, client);
+
+    g_hash_table_insert(client_connections,
+                        ((c != NULL)? (void *) c : (void *) client->id),
+                        client);
     return client;
 }
 
 /*!
- * \brief Allocate a new pcmk__client_t object and generate its ID
+ * \internal
+ * \brief Create and initialize a \c pcmk__client_t object
  *
- * \param[in] key  What to use as connections hash table key (NULL to use ID)
- *
- * \return Pointer to new pcmk__client_t (asserts on failure)
+ * \return Newly allocated client object (guaranteed not to be \c NULL)
  */
 pcmk__client_t *
-pcmk__new_unauth_client(void *key)
+pcmk__new_unauth_client(void)
 {
-    return client_from_connection(NULL, key, 0);
+    return client_from_connection(NULL, 0);
 }
 
 pcmk__client_t *
-pcmk__new_client(qb_ipcs_connection_t *c, uid_t uid_client, gid_t gid_client)
+pcmk__new_client(qb_ipcs_connection_t *c, uid_t uid_client)
 {
-    gid_t uid_cluster = 0;
+    uid_t uid_cluster = 0;
     gid_t gid_cluster = 0;
 
     pcmk__client_t *client = NULL;
@@ -226,29 +250,29 @@ pcmk__new_client(qb_ipcs_connection_t *c, uid_t uid_client, gid_t gid_client)
     }
 
     if (uid_client != 0) {
-        pcmk__trace("Giving group %u access to new IPC connection",
-                    gid_cluster);
+        pcmk__trace("Giving group %lld access to new IPC connection",
+                    (long long) gid_cluster);
         /* Passing -1 to chown(2) means don't change */
         qb_ipcs_connection_auth_set(c, -1, gid_cluster, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP);
     }
 
     /* TODO: Do our own auth checking, return NULL if unauthorized */
-    client = client_from_connection(c, NULL, uid_client);
+    client = client_from_connection(c, uid_client);
 
     if ((uid_client == 0) || (uid_client == uid_cluster)) {
         /* Remember when a connection came from root or hacluster */
         pcmk__set_client_flags(client, pcmk__client_privileged);
     }
 
-    pcmk__debug("New IPC client %s for PID %u with uid %d and gid %d",
-                client->id, client->pid, uid_client, gid_client);
+    pcmk__debug("New IPC client %s for PID %lld with uid %lld", client->id,
+                (long long) client->pid, (long long) uid_client);
     return client;
 }
 
 static struct iovec *
 pcmk__new_ipc_event(void)
 {
-    return (struct iovec *) pcmk__assert_alloc(2, sizeof(struct iovec));
+    return pcmk__assert_alloc(2, sizeof(struct iovec));
 }
 
 /*!
@@ -259,17 +283,19 @@ pcmk__new_ipc_event(void)
 void
 pcmk_free_ipc_event(struct iovec *event)
 {
-    if (event != NULL) {
-        free(event[0].iov_base);
-        free(event[1].iov_base);
-        free(event);
+    if (event == NULL) {
+        return;
     }
+
+    free(event[0].iov_base);
+    free(event[1].iov_base);
+    free(event);
 }
 
 static void
-free_event(gpointer data)
+free_event(void *data)
 {
-    pcmk_free_ipc_event((struct iovec *) data);
+    pcmk_free_ipc_event(data);
 }
 
 static void
@@ -288,8 +314,8 @@ pcmk__free_client(pcmk__client_t *c)
         return;
     }
 
-    if (client_connections) {
-        if (c->ipcs) {
+    if (client_connections != NULL) {
+        if (c->ipcs != NULL) {
             pcmk__trace("Destroying %p/%p (%u remaining)", c, c->ipcs,
                         (g_hash_table_size(client_connections) - 1));
             g_hash_table_remove(client_connections, c->ipcs);
@@ -301,11 +327,11 @@ pcmk__free_client(pcmk__client_t *c)
         }
     }
 
-    if (c->event_timer) {
+    if (c->event_timer != 0) {
         g_source_remove(c->event_timer);
     }
 
-    if (c->event_queue) {
+    if (c->event_queue != NULL) {
         pcmk__debug("Destroying %d events", g_queue_get_length(c->event_queue));
         g_queue_free_full(c->event_queue, free_event);
     }
@@ -319,63 +345,23 @@ pcmk__free_client(pcmk__client_t *c)
         c->buffer = NULL;
     }
 
-    if (c->remote) {
-        if (c->remote->auth_timeout) {
+    if (c->remote != NULL) {
+        if (c->remote->auth_timeout != 0) {
             g_source_remove(c->remote->auth_timeout);
         }
+
         if (c->remote->tls_session != NULL) {
             /* @TODO Reduce duplication at callers. Put here everything
              * necessary to tear down and free tls_session.
              */
             gnutls_deinit(c->remote->tls_session);
         }
+
         free(c->remote->buffer);
         free(c->remote);
     }
+
     free(c);
-}
-
-/*!
- * \internal
- * \brief Raise IPC eviction threshold for a client, if allowed
- *
- * \param[in,out] client     Client to modify
- * \param[in]     qmax       New threshold
- */
-void
-pcmk__set_client_queue_max(pcmk__client_t *client, const char *qmax)
-{
-    int rc = pcmk_rc_ok;
-    long long qmax_ll = 0LL;
-    unsigned int orig_value = 0U;
-
-    CRM_CHECK(client != NULL, return);
-
-    orig_value = client->queue_max;
-
-    if (pcmk__is_set(client->flags, pcmk__client_privileged)) {
-        rc = pcmk__scan_ll(qmax, &qmax_ll, 0LL);
-        if (rc == pcmk_rc_ok) {
-            if ((qmax_ll <= 0LL) || (qmax_ll > UINT_MAX)) {
-                rc = ERANGE;
-            } else {
-                client->queue_max = (unsigned int) qmax_ll;
-            }
-        }
-    } else {
-        rc = EACCES;
-    }
-
-    if (rc != pcmk_rc_ok) {
-        pcmk__info("Could not set IPC threshold for client %s[%u] to %s: %s",
-                   pcmk__client_name(client), client->pid,
-                   pcmk__s(qmax, "default"), pcmk_rc_str(rc));
-
-    } else if (client->queue_max != orig_value) {
-        pcmk__debug("IPC threshold for client %s[%u] is now %u (was %u)",
-                    pcmk__client_name(client), client->pid, client->queue_max,
-                    orig_value);
-    }
 }
 
 int
@@ -405,15 +391,11 @@ pcmk__client_data2xml(pcmk__client_t *c, uint32_t *id, uint32_t *flags)
     pcmk__ipc_header_t *header = (void *) c->buffer->data;
     char *text = (char *) header + sizeof(pcmk__ipc_header_t);
 
-    if (!pcmk__valid_ipc_header(header)) {
-        return NULL;
-    }
-
-    if (id) {
+    if (id != NULL) {
         *id = header->qb.id;
     }
 
-    if (flags) {
+    if (flags != NULL) {
         *flags = header->flags;
     }
 
@@ -425,8 +407,6 @@ pcmk__client_data2xml(pcmk__client_t *c, uint32_t *id, uint32_t *flags)
         pcmk__set_client_flags(c, pcmk__client_proxied);
     }
 
-    pcmk__assert(text[header->size - 1] == 0);
-
     xml = pcmk__xml_parse(text);
     pcmk__log_xml_trace(xml, "[IPC received]");
     return xml;
@@ -435,13 +415,13 @@ pcmk__client_data2xml(pcmk__client_t *c, uint32_t *id, uint32_t *flags)
 static int crm_ipcs_flush_events(pcmk__client_t *c);
 
 static gboolean
-crm_ipcs_flush_events_cb(gpointer data)
+crm_ipcs_flush_events_cb(void *data)
 {
     pcmk__client_t *c = data;
 
     c->event_timer = 0;
     crm_ipcs_flush_events(c);
-    return FALSE;
+    return G_SOURCE_REMOVE;
 }
 
 /*!
@@ -455,7 +435,7 @@ static inline void
 delay_next_flush(pcmk__client_t *c, unsigned int queue_len)
 {
     /* Delay a maximum of 1.5 seconds */
-    guint delay = (queue_len < 5)? (1000 + 100 * queue_len) : 1500;
+    unsigned int delay = (queue_len < 5)? (1000 + 100 * queue_len) : 1500;
 
     c->event_timer = pcmk__create_timer(delay, crm_ipcs_flush_events_cb, c);
 }
@@ -554,7 +534,7 @@ no_more_retries:
      * but drop completely unresponsive clients so the connection doesn't
      * consume resources indefinitely.
      */
-    if (queue_len > QB_MAX(c->queue_max, PCMK_IPC_DEFAULT_QUEUE_MAX)) {
+    if (queue_len > PCMK_IPC_DEFAULT_QUEUE_MAX) {
         /* Don't evict:
          * - Clients with a new backlog.
          * - Clients with a shrinking backlog (the client is processing
@@ -565,7 +545,8 @@ no_more_retries:
          */
         if ((c->queue_backlog <= 1)
             || (queue_len < c->queue_backlog)
-            || ((sent > 0) && (pcmk__parse_server(c->name) != pcmk_ipc_unknown))) {
+            || ((sent > 0) && (pcmk__parse_server(c->name) != pcmk_ipc_unknown)
+                && pcmk__is_set(c->flags, pcmk__client_privileged))) {
             pcmk__warn("Client with process ID %u has a backlog of %u messages "
                        QB_XS " %p", c->pid, queue_len, c->ipcs);
 
@@ -600,13 +581,12 @@ no_more_retries:
  *                     a count of how many chunks of \p message have already
  *                     been sent
  * \param[out] result  Where to store prepared I/O vector - NULL on error
- * \param[out] bytes   Size of prepared data in bytes (includes header)
  *
  * \return Standard Pacemaker return code
  */
 int
 pcmk__ipc_prepare_iov(uint32_t request, const GString *message, uint16_t index,
-                      struct iovec **result, ssize_t *bytes)
+                      struct iovec **result)
 {
     struct iovec *iov = NULL;
     unsigned int payload_size = 0;
@@ -699,9 +679,6 @@ pcmk__ipc_prepare_iov(uint32_t request, const GString *message, uint16_t index,
 
     *result = iov;
     pcmk__assert(header->qb.size > 0);
-    if (bytes != NULL) {
-        *bytes = header->qb.size;
-    }
 
 done:
     if ((rc != pcmk_rc_ok) && (rc != pcmk_rc_ipc_more)) {
@@ -724,10 +701,10 @@ id_for_server_event(pcmk__ipc_header_t *header)
     if (pcmk__is_set(header->flags, crm_ipc_multipart)
         && (header->part_id != 0)) {
         return id;
-    } else {
-        id++;
-        return id;
     }
+
+    id++;
+    return id;
 }
 
 int
@@ -769,11 +746,11 @@ pcmk__ipc_send_iov(pcmk__client_t *c, struct iovec *iov, uint32_t flags)
 
             pcmk__trace("Sending a copy to %p[%d]", c->ipcs, c->pid);
             iov_copy[0].iov_len = iov[0].iov_len;
-            iov_copy[0].iov_base = malloc(iov[0].iov_len);
+            iov_copy[0].iov_base = pcmk__assert_alloc(1, iov[0].iov_len);
             memcpy(iov_copy[0].iov_base, iov[0].iov_base, iov[0].iov_len);
 
             iov_copy[1].iov_len = iov[1].iov_len;
-            iov_copy[1].iov_base = malloc(iov[1].iov_len);
+            iov_copy[1].iov_base = pcmk__assert_alloc(1, iov[1].iov_len);
             memcpy(iov_copy[1].iov_base, iov[1].iov_base, iov[1].iov_len);
 
             add_event(c, iov_copy);
@@ -860,7 +837,7 @@ pcmk__ipc_send_xml(pcmk__client_t *c, uint32_t request, const xmlNode *message,
                        || pcmk__is_set(c->flags, pcmk__client_proxied);
 
     do {
-        rc = pcmk__ipc_prepare_iov(request, iov_buffer, index, &iov, NULL);
+        rc = pcmk__ipc_prepare_iov(request, iov_buffer, index, &iov);
 
         switch (rc) {
             case pcmk_rc_ok:
@@ -909,24 +886,25 @@ pcmk__ipc_send_xml(pcmk__client_t *c, uint32_t request, const xmlNode *message,
 
                     index++;
                     break;
-
-                } else {
-                    /* EAGAIN is an error for IPC messages.  We don't have a
-                     * send queue for these, so we need to try again.  If there
-                     * was some other error, we need to break out of this loop
-                     * and report it.
-                     *
-                     * FIXME: Retry limit for EAGAIN?
-                     */
-                    if (rc == pcmk_rc_ok) {
-                        index++;
-                        break;
-                    } else if (rc == EAGAIN) {
-                        break;
-                    } else {
-                        goto done;
-                    }
                 }
+
+                /* EAGAIN is an error for IPC messages.  We don't have a
+                 * send queue for these, so we need to try again.  If there
+                 * was some other error, we need to break out of this loop
+                 * and report it.
+                 *
+                 * FIXME: Retry limit for EAGAIN?
+                 */
+                if (rc == pcmk_rc_ok) {
+                    index++;
+                    break;
+                }
+
+                if (rc == EAGAIN) {
+                    break;
+                }
+
+                goto done;
 
             default:
                 /* An error occurred during preparation */
@@ -1006,10 +984,12 @@ pcmk__ipc_send_ack_as(const char *function, int line, pcmk__client_t *c,
     pcmk__trace("Ack'ing IPC message from client %s as <" PCMK__XE_ACK
                 " status=%d>",
                 pcmk__client_name(c), status);
+
     pcmk__log_xml_trace(ack, "sent-ack");
     c->request_id = 0;
     rc = pcmk__ipc_send_xml(c, request, ack, flags);
     pcmk__xml_free(ack);
+
     return rc;
 }
 
@@ -1019,71 +999,57 @@ pcmk__ipc_send_ack_as(const char *function, int line, pcmk__client_t *c,
  *
  * \param[out] ipcs_ro   New IPC server for read-only CIB manager API
  * \param[out] ipcs_rw   New IPC server for read/write CIB manager API
- * \param[out] ipcs_shm  New IPC server for shared-memory CIB manager API
  * \param[in]  ro_cb     IPC callbacks for read-only API
  * \param[in]  rw_cb     IPC callbacks for read/write and shared-memory APIs
- *
- * \note This function exits fatally on error.
- * \note There is no actual difference between the three IPC endpoints other
- *       than their names.
  */
-void pcmk__serve_based_ipc(qb_ipcs_service_t **ipcs_ro,
-                           qb_ipcs_service_t **ipcs_rw,
-                           qb_ipcs_service_t **ipcs_shm,
-                           struct qb_ipcs_service_handlers *ro_cb,
-                           struct qb_ipcs_service_handlers *rw_cb)
+void
+pcmk__serve_based_ipc(qb_ipcs_service_t **ipcs_ro, qb_ipcs_service_t **ipcs_rw,
+                      struct qb_ipcs_service_handlers *ro_cb,
+                      struct qb_ipcs_service_handlers *rw_cb)
 {
-    *ipcs_ro = mainloop_add_ipc_server(PCMK__SERVER_BASED_RO,
-                                       QB_IPC_NATIVE, ro_cb);
+    pcmk__assert((ipcs_ro != NULL) && (*ipcs_ro == NULL) && (ro_cb != NULL)
+                 && (ipcs_rw != NULL) && (*ipcs_rw == NULL) && (rw_cb != NULL));
 
-    *ipcs_rw = mainloop_add_ipc_server(PCMK__SERVER_BASED_RW,
-                                       QB_IPC_NATIVE, rw_cb);
+    *ipcs_ro = mainloop_add_ipc_server(PCMK__SERVER_BASED_RO, QB_IPC_SHM,
+                                       ro_cb);
 
-    *ipcs_shm = mainloop_add_ipc_server(PCMK__SERVER_BASED_SHM,
-                                        QB_IPC_SHM, rw_cb);
+    *ipcs_rw = mainloop_add_ipc_server(PCMK__SERVER_BASED_RW, QB_IPC_SHM,
+                                       rw_cb);
 
-    if (*ipcs_ro == NULL || *ipcs_rw == NULL || *ipcs_shm == NULL) {
+    if ((*ipcs_ro == NULL) || (*ipcs_rw == NULL)) {
         pcmk__crit("Failed to create %s IPC server; shutting down",
                    pcmk__server_log_name(pcmk_ipc_based));
         pcmk__crit("Verify pacemaker and pacemaker_remote are not both "
                    "enabled");
-        crm_exit(CRM_EX_FATAL);
     }
-}
-
-/*!
- * \internal
- * \brief Destroy IPC servers for the CIB manager API
- *
- * \param[out] ipcs_ro   IPC server for read-only the CIB manager API
- * \param[out] ipcs_rw   IPC server for read/write the CIB manager API
- * \param[out] ipcs_shm  IPC server for shared-memory the CIB manager API
- *
- * \note This is a convenience function for calling qb_ipcs_destroy() for each
- *       argument.
- */
-void
-pcmk__stop_based_ipc(qb_ipcs_service_t *ipcs_ro,
-                     qb_ipcs_service_t *ipcs_rw,
-                     qb_ipcs_service_t *ipcs_shm)
-{
-    qb_ipcs_destroy(ipcs_ro);
-    qb_ipcs_destroy(ipcs_rw);
-    qb_ipcs_destroy(ipcs_shm);
 }
 
 /*!
  * \internal
  * \brief Add an IPC server to the main loop for the controller API
  *
- * \param[in] cb  IPC callbacks
+ * \param[out] ipcs  Where to store newly created IPC server
+ * \param[in]  cb    IPC callbacks
  *
- * \return Newly created IPC server
+ * \note This function does not exit fatally on error as the other similar
+ *       functions do. The controller registers an error if this function fails,
+ *       causing the controller to shut down and inhibit respawn.
  */
-qb_ipcs_service_t *
-pcmk__serve_controld_ipc(struct qb_ipcs_service_handlers *cb)
+void
+pcmk__serve_controld_ipc(qb_ipcs_service_t **ipcs,
+                         struct qb_ipcs_service_handlers *cb)
 {
-    return mainloop_add_ipc_server(CRM_SYSTEM_CRMD, QB_IPC_NATIVE, cb);
+    pcmk__assert((ipcs != NULL) && (*ipcs == NULL) && (cb != NULL));
+
+    *ipcs = mainloop_add_ipc_server(pcmk__server_ipc_name(pcmk_ipc_controld),
+                                    QB_IPC_SHM, cb);
+
+    if (*ipcs == NULL) {
+        pcmk__crit("Failed to create %s IPC server; shutting down",
+                   pcmk__server_log_name(pcmk_ipc_controld));
+        pcmk__warn("Verify pacemaker and pacemaker_remote are not both "
+                   "enabled");
+    }
 }
 
 /*!
@@ -1092,22 +1058,21 @@ pcmk__serve_controld_ipc(struct qb_ipcs_service_handlers *cb)
  *
  * \param[out] ipcs  Where to store newly created IPC server
  * \param[in]  cb    IPC callbacks
- *
- * \note This function exits fatally on error.
  */
 void
 pcmk__serve_attrd_ipc(qb_ipcs_service_t **ipcs,
                       struct qb_ipcs_service_handlers *cb)
 {
+    pcmk__assert((ipcs != NULL) && (*ipcs == NULL) && (cb != NULL));
+
     *ipcs = mainloop_add_ipc_server(pcmk__server_ipc_name(pcmk_ipc_attrd),
-                                    QB_IPC_NATIVE, cb);
+                                    QB_IPC_SHM, cb);
 
     if (*ipcs == NULL) {
         pcmk__crit("Failed to create %s IPC server; shutting down",
                    pcmk__server_log_name(pcmk_ipc_attrd));
         pcmk__crit("Verify pacemaker and pacemaker_remote are not both "
                    "enabled");
-        crm_exit(CRM_EX_FATAL);
     }
 }
 
@@ -1117,8 +1082,6 @@ pcmk__serve_attrd_ipc(qb_ipcs_service_t **ipcs,
  *
  * \param[out] ipcs  Where to store newly created IPC server
  * \param[in]  cb    IPC callbacks
- *
- * \note This function exits fatally on error.
  */
 void
 pcmk__serve_execd_ipc(qb_ipcs_service_t **ipcs,
@@ -1130,7 +1093,6 @@ pcmk__serve_execd_ipc(qb_ipcs_service_t **ipcs,
     if (*ipcs == NULL) {
         pcmk__crit("Failed to create %s IPC server; shutting down",
                    pcmk__server_log_name(pcmk_ipc_execd));
-        crm_exit(CRM_EX_FATAL);
     }
 }
 
@@ -1140,22 +1102,21 @@ pcmk__serve_execd_ipc(qb_ipcs_service_t **ipcs,
  *
  * \param[out] ipcs  Where to store newly created IPC server
  * \param[in]  cb    IPC callbacks
- *
- * \note This function exits fatally on error.
  */
 void
 pcmk__serve_fenced_ipc(qb_ipcs_service_t **ipcs,
                        struct qb_ipcs_service_handlers *cb)
 {
+    pcmk__assert((ipcs != NULL) && (*ipcs == NULL) && (cb != NULL));
+
     *ipcs = mainloop_add_ipc_server_with_prio(pcmk__server_ipc_name(pcmk_ipc_fenced),
-                                              QB_IPC_NATIVE, cb, QB_LOOP_HIGH);
+                                              QB_IPC_SHM, cb, QB_LOOP_HIGH);
 
     if (*ipcs == NULL) {
         pcmk__crit("Failed to create %s IPC server; shutting down",
                    pcmk__server_log_name(pcmk_ipc_fenced));
         pcmk__crit("Verify pacemaker and pacemaker_remote are not both "
                    "enabled");
-        crm_exit(CRM_EX_FATAL);
     }
 }
 
@@ -1165,27 +1126,21 @@ pcmk__serve_fenced_ipc(qb_ipcs_service_t **ipcs,
  *
  * \param[out] ipcs  Where to store newly created IPC server
  * \param[in]  cb    IPC callbacks
- *
- * \note This function exits with CRM_EX_OSERR on error.
  */
 void
 pcmk__serve_pacemakerd_ipc(qb_ipcs_service_t **ipcs,
                        struct qb_ipcs_service_handlers *cb)
 {
+    pcmk__assert((ipcs != NULL) && (*ipcs == NULL) && (cb != NULL));
+
     *ipcs = mainloop_add_ipc_server(pcmk__server_ipc_name(pcmk_ipc_pacemakerd),
-                                    QB_IPC_NATIVE, cb);
+                                    QB_IPC_SHM, cb);
 
     if (*ipcs == NULL) {
         pcmk__crit("Failed to create %s IPC server; shutting down",
                    pcmk__server_log_name(pcmk_ipc_pacemakerd));
         pcmk__crit("Verify pacemaker and pacemaker_remote are not both "
                    "enabled");
-        /* sub-daemons are observed by pacemakerd. Thus we exit CRM_EX_FATAL
-         * if we want to prevent pacemakerd from restarting them.
-         * With pacemakerd we leave the exit-code shown to e.g. systemd
-         * to what it was prior to moving the code here from pacemakerd.c
-         */
-        crm_exit(CRM_EX_OSERR);
     }
 }
 
@@ -1195,20 +1150,18 @@ pcmk__serve_pacemakerd_ipc(qb_ipcs_service_t **ipcs,
  *
  * \param[out] ipcs  Where to store newly created IPC server
  * \param[in]  cb    IPC callbacks
- *
- * \return Newly created IPC server
- * \note This function exits fatally on error.
  */
 void
 pcmk__serve_schedulerd_ipc(qb_ipcs_service_t **ipcs,
                            struct qb_ipcs_service_handlers *cb)
 {
+    pcmk__assert((ipcs != NULL) && (*ipcs == NULL) && (cb != NULL));
+
     *ipcs = mainloop_add_ipc_server(pcmk__server_ipc_name(pcmk_ipc_schedulerd),
-                                    QB_IPC_NATIVE, cb);
+                                    QB_IPC_SHM, cb);
 
     if (*ipcs == NULL) {
         pcmk__crit("Failed to create %s IPC server; shutting down",
                    pcmk__server_log_name(pcmk_ipc_schedulerd));
-        crm_exit(CRM_EX_FATAL);
     }
 }

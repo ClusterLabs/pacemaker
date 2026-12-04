@@ -9,15 +9,33 @@
 
 #include <crm_internal.h>
 
-#include <stdbool.h>                // bool, true, false
-#include <stdint.h>                 // uint32_t
+#include <stdarg.h>                     // va_arg, va_list
+#include <stdbool.h>                    // bool, true, false
+#include <stddef.h>                     // NULL
+#include <stdint.h>                     // uint32_t
+#include <stdio.h>                      // sscanf
+#include <stdlib.h>                     // free
+#include <string.h>                     // strcmp, strdup, strlen
 
-#include <crm/common/output.h>
-#include <crm/pengine/status.h>
+#include <glib.h>                       // g_*, etc.
+#include <libxml/tree.h>                // xmlNode
+
+#include <crm/common/actions.h>         // PCMK_ACTION_*
+#include <crm/common/agents.h>          // pcmk_get_ra_caps, pcmk_ra_caps
+#include <crm/common/logging.h>         // CRM_CHECK
+#include <crm/common/options.h>         // PCMK_META_*, PCMK_VALUE_*
+#include <crm/common/output.h>          // pcmk_show_*
+#include <crm/common/resources.h>       // pcmk_rsc_match_*
+#include <crm/common/results.h>         // crm_exit_str, pcmk_rc_*
+#include <crm/common/roles.h>           // pcmk_role_*, rsc_role_e, etc.
+#include <crm/common/scheduler.h>       // pcmk_node_t, pcmk_scheduler_t, etc.
+#include <crm/common/scores.h>          // PCMK_SCORE_INFINITY
+#include <crm/common/xml.h>             // PCMK_XA_*, PCMK_XE_*, etc.
 #include <crm/pengine/complex.h>
 #include <crm/pengine/internal.h>
-#include <crm/common/xml.h>
-#include <pe_status_private.h>
+#include <crm/pengine/status.h>
+
+#include "pe_status_private.h"          // pe__force_anon, etc.
 
 /*!
  * \internal
@@ -66,10 +84,10 @@ native_priority_to_node(pcmk_resource_t *rsc, pcmk_node_t *node,
         const pcmk_resource_t *launcher = NULL;
 
         launcher = node->priv->remote->priv->launcher;
-        for (GList *gIter = launcher->priv->active_nodes;
-             gIter != NULL; gIter = gIter->next) {
+        for (GList *iter = launcher->priv->active_nodes; iter != NULL;
+             iter = iter->next) {
 
-            pcmk_node_t *a_node = gIter->data;
+            pcmk_node_t *a_node = iter->data;
 
             a_node->priv->priority += priority;
             pcmk__rsc_trace(rsc,
@@ -91,10 +109,10 @@ native_add_running(pcmk_resource_t *rsc, pcmk_node_t *node,
 
     CRM_CHECK(node != NULL, return);
 
-    for (GList *gIter = rsc->priv->active_nodes;
-         gIter != NULL; gIter = gIter->next) {
+    for (GList *iter = rsc->priv->active_nodes; iter != NULL;
+         iter = iter->next) {
 
-        pcmk_node_t *a_node = (pcmk_node_t *) gIter->data;
+        pcmk_node_t *a_node = iter->data;
 
         if (pcmk__same_node(a_node, node)) {
             return;
@@ -137,7 +155,7 @@ native_add_running(pcmk_resource_t *rsc, pcmk_node_t *node,
         switch (rsc->priv->multiply_active_policy) {
             case pcmk__multiply_active_stop:
                 {
-                    GHashTableIter gIter;
+                    GHashTableIter iter;
                     pcmk_node_t *local_node = NULL;
 
                     /* make sure it doesn't come up again */
@@ -145,8 +163,11 @@ native_add_running(pcmk_resource_t *rsc, pcmk_node_t *node,
                                     g_hash_table_destroy);
                     rsc->priv->allowed_nodes =
                         pe__node_list2table(scheduler->nodes);
-                    g_hash_table_iter_init(&gIter, rsc->priv->allowed_nodes);
-                    while (g_hash_table_iter_next(&gIter, NULL, (void **)&local_node)) {
+                    g_hash_table_iter_init(&iter, rsc->priv->allowed_nodes);
+
+                    while (g_hash_table_iter_next(&iter, NULL,
+                                                  (void **) &local_node)) {
+
                         local_node->assign->score = -PCMK_SCORE_INFINITY;
                     }
                 }
@@ -163,9 +184,10 @@ native_add_running(pcmk_resource_t *rsc, pcmk_node_t *node,
                     && (parent->priv->multiply_active_policy
                         == pcmk__multiply_active_block)) {
 
-                    for (GList *gIter = parent->priv->children;
-                         gIter != NULL; gIter = gIter->next) {
-                        pcmk_resource_t *child = gIter->data;
+                    for (GList *iter = parent->priv->children; iter != NULL;
+                         iter = iter->next) {
+
+                        pcmk_resource_t *child = iter->data;
 
                         pcmk__clear_rsc_flags(child, pcmk__rsc_managed);
                         pcmk__set_rsc_flags(child, pcmk__rsc_blocked);
@@ -195,7 +217,7 @@ native_add_running(pcmk_resource_t *rsc, pcmk_node_t *node,
 }
 
 static void
-recursive_clear_unique(pcmk_resource_t *rsc, gpointer user_data)
+recursive_clear_unique(pcmk_resource_t *rsc, void *user_data)
 {
     pcmk__clear_rsc_flags(rsc, pcmk__rsc_unique);
     pcmk__insert_meta(rsc->priv, PCMK_META_GLOBALLY_UNIQUE,
@@ -311,10 +333,8 @@ native_find_rsc(pcmk_resource_t *rsc, const char *id,
         return rsc;
     }
 
-    for (GList *gIter = rsc->priv->children;
-         gIter != NULL; gIter = gIter->next) {
-
-        pcmk_resource_t *child = (pcmk_resource_t *) gIter->data;
+    for (GList *iter = rsc->priv->children; iter != NULL; iter = iter->next) {
+        pcmk_resource_t *child = iter->data;
 
         result = rsc->priv->fns->find_rsc(child, id, on_node, flags);
         if (result) {
@@ -327,10 +347,10 @@ native_find_rsc(pcmk_resource_t *rsc, const char *id,
 bool
 native_active(const pcmk_resource_t *rsc, bool all)
 {
-    for (GList *gIter = rsc->priv->active_nodes;
-         gIter != NULL; gIter = gIter->next) {
+    for (GList *iter = rsc->priv->active_nodes; iter != NULL;
+         iter = iter->next) {
 
-        pcmk_node_t *a_node = (pcmk_node_t *) gIter->data;
+        pcmk_node_t *a_node = iter->data;
 
         if (a_node->details->unclean) {
             pcmk__rsc_trace(rsc, "Resource %s: %s is unclean",
@@ -739,6 +759,7 @@ pe__resource_xml(pcmk__output_t *out, va_list args)
     GList *only_rsc = va_arg(args, GList *);
 
     int rc = pcmk_rc_no_output;
+    xmlNode *xml = NULL;
     const bool print_pending = pcmk__is_set(show_opts, pcmk_show_pending);
     const char *class = pcmk__xe_get(rsc->priv->xml, PCMK_XA_CLASS);
     const char *prov = pcmk__xe_get(rsc->priv->xml, PCMK_XA_PROVIDER);
@@ -746,7 +767,6 @@ pe__resource_xml(pcmk__output_t *out, va_list args)
     char *ra_name = NULL;
     const char *rsc_state = native_displayable_state(rsc, print_pending);
     const char *target_role = NULL;
-    const char *active = pcmk__btoa(rsc->priv->fns->active(rsc, true));
     const char *removed = pcmk__flag_text(rsc->flags, pcmk__rsc_removed);
     const char *blocked = pcmk__flag_text(rsc->flags, pcmk__rsc_blocked);
     const char *maintenance = pcmk__flag_text(rsc->flags,
@@ -754,7 +774,6 @@ pe__resource_xml(pcmk__output_t *out, va_list args)
     const char *managed = pcmk__flag_text(rsc->flags, pcmk__rsc_managed);
     const char *failed = pcmk__flag_text(rsc->flags, pcmk__rsc_failed);
     const char *ignored = pcmk__flag_text(rsc->flags, pcmk__rsc_ignore_failure);
-    char *nodes_running_on = NULL;
     const char *pending = print_pending? native_pending_action(rsc) : NULL;
     const char *locked_to = NULL;
     const char *desc = pe__resource_description(rsc, show_opts);
@@ -774,48 +793,42 @@ pe__resource_xml(pcmk__output_t *out, va_list args)
     target_role = g_hash_table_lookup(rsc->priv->meta,
                                       PCMK_META_TARGET_ROLE);
 
-    nodes_running_on = pcmk__itoa(g_list_length(rsc->priv->active_nodes));
-
     if (rsc->priv->lock_node != NULL) {
         locked_to = rsc->priv->lock_node->priv->name;
     }
 
     // @COMPAT PCMK_XA_ORPHANED is deprecated since 3.0.2
-    rc = pe__name_and_nvpairs_xml(out, true, PCMK_XE_RESOURCE,
-                                  PCMK_XA_ID, rsc_printable_id(rsc),
-                                  PCMK_XA_RESOURCE_AGENT, ra_name,
-                                  PCMK_XA_ROLE, rsc_state,
-                                  PCMK_XA_TARGET_ROLE, target_role,
-                                  PCMK_XA_ACTIVE, active,
-                                  PCMK_XA_ORPHANED, removed,
-                                  PCMK_XA_REMOVED, removed,
-                                  PCMK_XA_BLOCKED, blocked,
-                                  PCMK_XA_MAINTENANCE, maintenance,
-                                  PCMK_XA_MANAGED, managed,
-                                  PCMK_XA_FAILED, failed,
-                                  PCMK_XA_FAILURE_IGNORED, ignored,
-                                  PCMK_XA_NODES_RUNNING_ON, nodes_running_on,
-                                  PCMK_XA_PENDING, pending,
-                                  PCMK_XA_LOCKED_TO, locked_to,
-                                  PCMK_XA_DESCRIPTION, desc,
-                                  NULL);
+    xml = pcmk__output_xml_create_parent(out, PCMK_XE_RESOURCE);
+    pcmk__xe_set(xml, PCMK_XA_ID, rsc_printable_id(rsc));
+    pcmk__xe_set(xml, PCMK_XA_RESOURCE_AGENT, ra_name);
+    pcmk__xe_set(xml, PCMK_XA_ROLE, rsc_state);
+    pcmk__xe_set(xml, PCMK_XA_TARGET_ROLE, target_role);
+    pcmk__xe_set_bool(xml, PCMK_XA_ACTIVE, rsc->priv->fns->active(rsc, true));
+    pcmk__xe_set(xml, PCMK_XA_ORPHANED, removed);
+    pcmk__xe_set(xml, PCMK_XA_REMOVED, removed);
+    pcmk__xe_set(xml, PCMK_XA_BLOCKED, blocked);
+    pcmk__xe_set(xml, PCMK_XA_MAINTENANCE, maintenance);
+    pcmk__xe_set(xml, PCMK_XA_MANAGED, managed);
+    pcmk__xe_set(xml, PCMK_XA_FAILED, failed);
+    pcmk__xe_set(xml, PCMK_XA_FAILURE_IGNORED, ignored);
+    pcmk__xe_set_int(xml, PCMK_XA_NODES_RUNNING_ON,
+                     g_list_length(rsc->priv->active_nodes));
+    pcmk__xe_set(xml, PCMK_XA_PENDING, pending);
+    pcmk__xe_set(xml, PCMK_XA_LOCKED_TO, locked_to);
+    pcmk__xe_set(xml, PCMK_XA_DESCRIPTION, desc);
+
+    rc = pcmk_rc_ok;
     free(ra_name);
-    free(nodes_running_on);
 
-    pcmk__assert(rc == pcmk_rc_ok);
+    for (GList *iter = rsc->priv->active_nodes; iter != NULL;
+         iter = iter->next) {
 
-    for (GList *gIter = rsc->priv->active_nodes;
-         gIter != NULL; gIter = gIter->next) {
+        pcmk_node_t *node = iter->data;
 
-        pcmk_node_t *node = (pcmk_node_t *) gIter->data;
-        const char *cached = pcmk__btoa(node->details->online);
-
-        rc = pe__name_and_nvpairs_xml(out, false, PCMK_XE_NODE,
-                                      PCMK_XA_NAME, node->priv->name,
-                                      PCMK_XA_ID, node->priv->id,
-                                      PCMK_XA_CACHED, cached,
-                                      NULL);
-        pcmk__assert(rc == pcmk_rc_ok);
+        xml = pcmk__output_create_xml_node(out, PCMK_XE_NODE);
+        pcmk__xe_set(xml, PCMK_XA_NAME, node->priv->name);
+        pcmk__xe_set(xml, PCMK_XA_ID, node->priv->id);
+        pcmk__xe_set_bool(xml, PCMK_XA_CACHED, node->details->online);
     }
 
     pcmk__output_xml_pop_parent(out);
@@ -910,10 +923,10 @@ native_location(const pcmk_resource_t *rsc, GList **list, uint32_t target)
 
     if (rsc->priv->children != NULL) {
 
-        for (GList *gIter = rsc->priv->children;
-             gIter != NULL; gIter = gIter->next) {
+        for (GList *iter = rsc->priv->children; iter != NULL;
+             iter = iter->next) {
 
-            pcmk_resource_t *child = (pcmk_resource_t *) gIter->data;
+            pcmk_resource_t *child = iter->data;
 
             child->priv->fns->location(child, &result, target);
         }
@@ -925,7 +938,7 @@ native_location(const pcmk_resource_t *rsc, GList **list, uint32_t target)
         if (pcmk__is_set(target, pcmk__rsc_node_pending)
             && (rsc->priv->pending_node != NULL)
             && !pe_find_node_id(result, rsc->priv->pending_node->priv->id)) {
-            result = g_list_append(result, (gpointer) rsc->priv->pending_node);
+            result = g_list_append(result, (void *) rsc->priv->pending_node);
         }
         if (pcmk__is_set(target, pcmk__rsc_node_assigned)
             && (rsc->priv->assigned_node != NULL)) {
@@ -938,10 +951,8 @@ native_location(const pcmk_resource_t *rsc, GList **list, uint32_t target)
     }
 
     if (list) {
-        GList *gIter = result;
-
-        for (; gIter != NULL; gIter = gIter->next) {
-            pcmk_node_t *node = (pcmk_node_t *) gIter->data;
+        for (GList *iter = result; iter != NULL; iter = iter->next) {
+            pcmk_node_t *node = iter->data;
 
             if ((*list == NULL)
                 || (pe_find_node_id(*list, node->priv->id) == NULL)) {
@@ -957,10 +968,8 @@ native_location(const pcmk_resource_t *rsc, GList **list, uint32_t target)
 static void
 get_rscs_brief(GList *rsc_list, GHashTable * rsc_table, GHashTable * active_table)
 {
-    GList *gIter = rsc_list;
-
-    for (; gIter != NULL; gIter = gIter->next) {
-        pcmk_resource_t *rsc = (pcmk_resource_t *) gIter->data;
+    for (GList *iter = rsc_list; iter != NULL; iter = iter->next) {
+        pcmk_resource_t *rsc = iter->data;
 
         const char *class = pcmk__xe_get(rsc->priv->xml, PCMK_XA_CLASS);
         const char *kind = pcmk__xe_get(rsc->priv->xml, PCMK_XA_TYPE);
@@ -998,10 +1007,10 @@ get_rscs_brief(GList *rsc_list, GHashTable * rsc_table, GHashTable * active_tabl
         }
 
         if (active_table) {
-            for (GList *gIter2 = rsc->priv->active_nodes;
-                 gIter2 != NULL; gIter2 = gIter2->next) {
+            for (GList *iter2 = rsc->priv->active_nodes; iter2 != NULL;
+                 iter2 = iter2->next) {
 
-                pcmk_node_t *node = (pcmk_node_t *) gIter2->data;
+                pcmk_node_t *node = iter2->data;
                 GHashTable *node_table = NULL;
 
                 if (!node->details->unclean && !node->details->online
@@ -1034,7 +1043,7 @@ get_rscs_brief(GList *rsc_list, GHashTable * rsc_table, GHashTable * active_tabl
 }
 
 static void
-destroy_node_table(gpointer data)
+destroy_node_table(void *data)
 {
     g_clear_pointer(&data, g_hash_table_destroy);
 }
@@ -1055,8 +1064,8 @@ pe__rscs_brief_output(pcmk__output_t *out, GList *rsc_list, uint32_t show_opts)
     sorted_rscs = g_hash_table_get_keys(rsc_table);
     sorted_rscs = g_list_sort(sorted_rscs, (GCompareFunc) strcmp);
 
-    for (GList *gIter = sorted_rscs; gIter; gIter = gIter->next) {
-        char *type = (char *) gIter->data;
+    for (GList *iter = sorted_rscs; iter != NULL; iter = iter->next) {
+        char *type = iter->data;
         int *rsc_counter = g_hash_table_lookup(rsc_table, type);
 
         GList *sorted_nodes = NULL;
@@ -1069,8 +1078,8 @@ pe__rscs_brief_output(pcmk__output_t *out, GList *rsc_list, uint32_t show_opts)
         sorted_nodes = g_hash_table_get_keys(active_table);
         sorted_nodes = g_list_sort(sorted_nodes, (GCompareFunc) pcmk__numeric_strcasecmp);
 
-        for (GList *gIter2 = sorted_nodes; gIter2; gIter2 = gIter2->next) {
-            char *node_name = (char *) gIter2->data;
+        for (GList *iter2 = sorted_nodes; iter2 != NULL; iter2 = iter2->next) {
+            char *node_name = iter2->data;
             GHashTable *node_table = g_hash_table_lookup(active_table, node_name);
             int *active_counter = NULL;
 

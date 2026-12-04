@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2025 the Pacemaker project contributors
+ * Copyright 2004-2026 the Pacemaker project contributors
  *
  * The version control history for this file may have further details.
  *
@@ -9,12 +9,18 @@
 
 #include <crm_internal.h>
 
-#include <stdbool.h>
-#include <stdio.h>
-#include <stdint.h>         // uint64_t
-#include <sys/types.h>
+#include <errno.h>                // EBADMSG, EINVAL
+#include <inttypes.h>             // PRId32, PRIu16, PRIu32, uint64_t
+#include <stdbool.h>              // bool, false, true
+#include <stdlib.h>               // NULL
 
-#include <crm/common/xml.h>
+#include <glib.h>                 // GByteArray, g_*, guint8, MIN
+#include <qb/qbipc_common.h>      // qb_ipc_response_header
+
+#include <crm/common/ipc.h>       // crm_ipc_flags
+#include <crm/common/logging.h>   // CRM_CHECK
+#include <crm/common/results.h>   // pcmk_rc_*
+
 #include "crmcommon_private.h"
 
 /* The IPC buffer is always 128k.  If we are asked to send a message larger
@@ -40,7 +46,8 @@ crm_ipc_default_buffer_size(void)
  *
  * \param[in] header  IPC header to check
  *
- * \return true if IPC header has a supported version, false otherwise
+ * \return true if IPC header has a supported version and a payload size that
+ *         matches the message size, false otherwise
  */
 bool
 pcmk__valid_ipc_header(const pcmk__ipc_header_t *header)
@@ -48,13 +55,28 @@ pcmk__valid_ipc_header(const pcmk__ipc_header_t *header)
     if (header == NULL) {
         pcmk__err("IPC message without header");
         return false;
+    }
 
-    } else if (header->version > PCMK__IPC_VERSION) {
+    if (header->version > PCMK__IPC_VERSION) {
         pcmk__err("Filtering incompatible v%d IPC message (only versions <= %d "
                   "supported)",
                   header->version, PCMK__IPC_VERSION);
         return false;
     }
+
+    /* The payload size is set by the sender, but libqb has checked the message
+     * size against the buffer it read the message into.  Every message must
+     * have at least one payload byte (the null terminator).
+     */
+    if ((header->qb.size <= (int32_t) sizeof(pcmk__ipc_header_t))
+        || (header->size == 0)
+        || (header->size != (header->qb.size - sizeof(pcmk__ipc_header_t)))) {
+        pcmk__err("Filtering IPC message with payload size %" PRIu32 " that "
+                  "does not match message size %" PRId32,
+                  header->size, header->qb.size);
+        return false;
+    }
+
     return true;
 }
 
@@ -96,13 +118,19 @@ pcmk__client_type_str(uint64_t client_type)
  * \param[in]     data   The received IPC message or message portion.
  *
  * \return Standard Pacemaker return code
+ *
+ * \note On \c pcmk_rc_ok or \c pcmk_rc_ipc_more, the buffer begins with a valid
+ *       header. This header's \c size field is guaranteed to match the size of
+ *       the payload received thus far -- that is, the current length of the
+ *       buffer minus the size of the header itself.
  */
 int
 pcmk__ipc_msg_append(GByteArray **buffer, guint8 *data)
 {
     pcmk__ipc_header_t *full_header = NULL;
-    pcmk__ipc_header_t *header = (pcmk__ipc_header_t *) (void *) data;
+    pcmk__ipc_header_t *header = (void *) data;
     const guint8 *payload = (guint8 *) data + sizeof(pcmk__ipc_header_t);
+    long long full_payload_size = 0;
     int rc = pcmk_rc_ok;
 
     if (!pcmk__valid_ipc_header(header)) {
@@ -110,14 +138,15 @@ pcmk__ipc_msg_append(GByteArray **buffer, guint8 *data)
     }
 
     if (pcmk__is_set(header->flags, crm_ipc_multipart_end)) {
-        full_header = (pcmk__ipc_header_t *) (void *) (*buffer)->data;
+        CRM_CHECK(buffer != NULL && *buffer != NULL && header->part_id != 0,
+                  return EINVAL);
+
+        full_header = (void *) (*buffer)->data;
 
         /* This is the end of a multipart IPC message.  Add the payload of the
          * received data (so, don't include the header) to the partial buffer.
          * Remember that this needs to include the null terminating character.
          */
-        CRM_CHECK(buffer != NULL && *buffer != NULL && header->part_id != 0,
-                  return EINVAL);
         CRM_CHECK(full_header->qb.id == header->qb.id, return EBADMSG);
         g_byte_array_append(*buffer, payload, header->size);
 
@@ -147,14 +176,15 @@ pcmk__ipc_msg_append(GByteArray **buffer, guint8 *data)
                                 sizeof(pcmk__ipc_header_t) + header->size - 1);
 
         } else {
-            full_header = (pcmk__ipc_header_t *) (void *) (*buffer)->data;
+            CRM_CHECK(buffer != NULL && *buffer != NULL, return EINVAL);
+
+            full_header = (void *) (*buffer)->data;
 
             /* This is some intermediate part of a multipart message.  Add
              * the payload of the received data (so, don't include the header)
              * to the partial buffer and return.  Do not include the null
              * terminating character.
              */
-            CRM_CHECK(buffer != NULL && *buffer != NULL, return EINVAL);
             CRM_CHECK(full_header->qb.id == header->qb.id, return EBADMSG);
             g_byte_array_append(*buffer, payload, header->size - 1);
         }
@@ -179,14 +209,41 @@ pcmk__ipc_msg_append(GByteArray **buffer, guint8 *data)
                     header->qb.id, header->qb.size);
     }
 
+    /* Ensure that a complete message always ends with a null terminating
+     * character.
+     */
+    if ((rc == pcmk_rc_ok) && ((*buffer)->data[(*buffer)->len - 1] != '\0')) {
+        const guint8 zero = 0;
+        g_byte_array_append(*buffer, &zero, 1);
+    }
+
+    full_payload_size = (*buffer)->len - sizeof(pcmk__ipc_header_t);
+
+#if (UINT_MAX > MIN(UINT32_MAX, LONG_MAX))
+    /* (*buffer)->len is an unsigned int. full_header->size is a uint32_t, and
+     * caller crm_ipc_read() casts full_header->size to a long. If overflow is
+     * possible, check for it here.
+     *
+     * It is still possible for the g_byte_array_append() calls to have
+     * overflowed (*buffer)->len, but that's a GLib implementation problem.
+     *
+     * An overflow here would mean the message is impractically huge anyway.
+     */
+    if (full_payload_size > MIN(UINT32_MAX, LONG_MAX)) {
+        pcmk__err("Message size %lld is greater than the max (%lld)",
+                  full_payload_size, MIN(UINT32_MAX, LONG_MAX));
+        return EBADMSG;
+    }
+#endif  // (UINT_MAX > MIN(UINT32_MAX, LONG_MAX))
+
     pcmk__trace("Text = %s", payload);
     pcmk__trace("Buffer = %s", (*buffer)->data + sizeof(pcmk__ipc_header_t));
 
     /* The buffer's header should have a size that matches the full size of
      * the received message, not just the last chunk of it.
      */
-    full_header = (pcmk__ipc_header_t *) (void *) (*buffer)->data;
-    full_header->size = (*buffer)->len - sizeof(pcmk__ipc_header_t);
+    full_header = (void *) (*buffer)->data;
+    full_header->size = full_payload_size;
 
     return rc;
 }

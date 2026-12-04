@@ -12,6 +12,8 @@
 #include <stdbool.h>
 #include <unistd.h>  /* sleep */
 
+#include <glib.h>                   // g_*, G*, MAX, TRUE
+
 #include <crm/common/xml.h>
 #include <crm/crm.h>
 #include <crm/lrmd_internal.h>
@@ -28,7 +30,7 @@ static int pending_rsc_update = 0;
  * \param[in] user_data  CIB connection that dropped
  */
 static void
-handle_cib_disconnect(gpointer user_data)
+handle_cib_disconnect(void *user_data)
 {
     CRM_LOG_ASSERT(user_data == controld_globals.cib_conn);
 
@@ -126,7 +128,7 @@ do_cib_control(long long action, enum crmd_fsa_cause cause,
 
     cib_t *cib_conn = controld_globals.cib_conn;
 
-    void (*dnotify_fn)(gpointer user_data) = handle_cib_disconnect;
+    void (*dnotify_fn)(void *user_data) = handle_cib_disconnect;
     void (*update_cb)(const char *event, xmlNodePtr msg) = do_cib_updated;
 
     int rc = pcmk_ok;
@@ -155,13 +157,11 @@ do_cib_control(long long action, enum crmd_fsa_cause cause,
         return;
     }
 
-    rc = cib_conn->cmds->signon(cib_conn, crm_system_name,
-                                cib_command_nonblocking);
+    rc = cib_conn->cmds->signon(cib_conn, crm_system_name, cib_command);
     if (rc != pcmk_ok) {
         // A short wait that usually avoids stalling the FSA
         sleep(1);
-        rc = cib_conn->cmds->signon(cib_conn, crm_system_name,
-                                    cib_command_nonblocking);
+        rc = cib_conn->cmds->signon(cib_conn, crm_system_name, cib_command);
     }
 
     if (rc != pcmk_ok) {
@@ -217,7 +217,7 @@ cib_op_timeout(void)
                                              + pcmk__cluster_num_remote_nodes()
                                              + 1U);
 
-    calculated_timeout = QB_MAX(calculated_timeout, MIN_CIB_OP_TIMEOUT);
+    calculated_timeout = MAX(calculated_timeout, MIN_CIB_OP_TIMEOUT);
     pcmk__trace("Calculated timeout: %s",
                 pcmk__readable_interval(calculated_timeout * 1000));
 
@@ -518,7 +518,7 @@ build_parameter_list(const lrmd_event_data_t *op,
 }
 
 static void
-append_restart_list(lrmd_event_data_t *op, struct ra_metadata_s *metadata,
+append_restart_list(const lrmd_event_data_t *op, struct ra_metadata_s *metadata,
                     xmlNode *update, const char *version)
 {
     GString *list = NULL;
@@ -576,7 +576,7 @@ append_restart_list(lrmd_event_data_t *op, struct ra_metadata_s *metadata,
 }
 
 static void
-append_secure_list(lrmd_event_data_t *op, struct ra_metadata_s *metadata,
+append_secure_list(const lrmd_event_data_t *op, struct ra_metadata_s *metadata,
                    xmlNode *update, const char *version)
 {
     GString *list = NULL;
@@ -651,7 +651,7 @@ controld_add_resource_history_xml_as(const char *func, xmlNode *parent,
         return;
     }
 
-    lrm_state = controld_get_executor_state(node_name, false);
+    lrm_state = controld_execd_state_get(node_name, false);
     if (lrm_state == NULL) {
         pcmk__warn("Cannot calculate digests for operation " PCMK__OP_FMT
                    " because we have no connection to executor for %s",
@@ -753,7 +753,7 @@ cib_rsc_callback(xmlNode * msg, int call_id, int rc, xmlNode * output, void *use
  * until it is active there again after the node comes back up.
  */
 static bool
-should_preserve_lock(lrmd_event_data_t *op)
+should_preserve_lock(const lrmd_event_data_t *op)
 {
     if (!pcmk__is_set(controld_globals.flags, controld_shutdown_lock_enabled)) {
         return false;
@@ -974,7 +974,7 @@ controld_delete_action_history(const lrmd_event_data_t *op)
  */
 void
 controld_cib_delete_last_failure(const char *rsc_id, const char *node,
-                                 const char *action, guint interval_ms)
+                                 const char *action, unsigned int interval_ms)
 {
     char *xpath = NULL;
     char *last_failure_key = NULL;

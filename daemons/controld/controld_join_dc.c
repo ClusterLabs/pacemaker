@@ -14,7 +14,7 @@
 #include <stdio.h>                  // NULL
 #include <stdlib.h>                 // free(), etc.
 
-#include <glib.h>                   // gboolean, etc.
+#include <glib.h>                   // gboolean, gchar, g_*, G*, etc.
 #include <libxml/tree.h>            // xmlNode
 
 #include <crm/crm.h>
@@ -39,7 +39,7 @@ static xmlNode *max_generation_xml = NULL;
  */
 static GHashTable *failed_sync_nodes = NULL;
 
-void finalize_join_for(gpointer key, gpointer value, gpointer user_data);
+void finalize_join_for(void *key, void *value, void *user_data);
 void finalize_sync_callback(xmlNode * msg, int call_id, int rc, xmlNode * output, void *user_data);
 gboolean check_join_state(enum crmd_fsa_state cur_state, const char *source);
 
@@ -109,7 +109,7 @@ controld_remove_failed_sync_node(const char *node_name)
  * \param[in] join_id    Join round when the failure occurred
  */
 static void
-record_failed_sync_node(const char *node_name, gint join_id)
+record_failed_sync_node(const char *node_name, int join_id)
 {
     if (failed_sync_nodes == NULL) {
         failed_sync_nodes = pcmk__strikey_table(g_free, NULL);
@@ -134,13 +134,13 @@ record_failed_sync_node(const char *node_name, gint join_id)
  * \note \p *join_id is set to -1 if the node is not found.
  */
 static int
-lookup_failed_sync_node(const char *node_name, gint *join_id)
+lookup_failed_sync_node(const char *node_name, int *join_id)
 {
     *join_id = -1;
 
     if (failed_sync_nodes != NULL) {
-        gpointer result = g_hash_table_lookup(failed_sync_nodes,
-                                              (gchar *) node_name);
+        void *result = g_hash_table_lookup(failed_sync_nodes,
+                                           (gchar *) node_name);
         if (result != NULL) {
             *join_id = GPOINTER_TO_INT(result);
             return pcmk_rc_ok;
@@ -195,7 +195,7 @@ crm_update_peer_join(const char *source, pcmk__node_status_t *node,
 }
 
 static void
-set_join_phase_none(gpointer key, gpointer value, gpointer user_data)
+set_join_phase_none(void *key, void *value, void *user_data)
 {
     crm_update_peer_join(__func__, (pcmk__node_status_t *) value,
                          controld_join_none);
@@ -227,7 +227,7 @@ create_dc_message(const char *join_op, const char *host_to)
 }
 
 static void
-join_make_offer(gpointer key, gpointer value, gpointer user_data)
+join_make_offer(void *key, void *value, void *user_data)
 {
     /* @TODO We don't use user_data except to distinguish one particular call
      * from others. Make this clearer.
@@ -345,6 +345,22 @@ do_dc_join_offer_one(long long action, enum crmd_fsa_cause cause,
         pcmk__info("Making join-%d offers to any unconfirmed nodes because an "
                    "unknown node joined", current_join_id);
         g_hash_table_foreach(pcmk__peer_cache, join_make_offer, &member);
+
+        /* As for a join request below: if an offer went out, make one to the
+         * local node as well.  Otherwise max_generation_from keeps whatever it
+         * was when this join round began, and a node whose CIB is newer than
+         * that becomes the source for the finalization sync.  If that node is
+         * then lost (fenced, say) before finalization, nothing is left to sync
+         * from, R_HAVE_CIB is never set, and the DC waits in S_FINALIZE_JOIN
+         * until join-finalization-timeout.
+         */
+        if (crmd_join_phase_count(controld_join_welcomed) > 0) {
+            member = controld_get_local_node_status();
+            if (controld_get_join_phase(member) != controld_join_welcomed) {
+                join_make_offer(NULL, member, NULL);
+            }
+        }
+
         check_join_state(cur_state, __func__);
         return;
     }
@@ -433,7 +449,7 @@ do_dc_join_filter_offer(long long action, enum crmd_fsa_cause cause,
     pcmk__node_status_t *join_node = NULL;
     const char *join_version = NULL;
     const char *ref = NULL;
-    gint value = 0;
+    int value = 0;
     bool accept = true;
     int count = 0;
 
@@ -466,7 +482,7 @@ do_dc_join_filter_offer(long long action, enum crmd_fsa_cause cause,
          * element from the join client. The "if" guard is for clarity.
          */
         if (pcmk__xe_is(generation, PCMK__XE_GENERATION_TUPLE)) {
-            for (int i = 0; (cmp == 0) && (i < PCMK__NELEM(attributes)); i++) {
+            for (int i = 0; (cmp == 0) && (i < G_N_ELEMENTS(attributes)); i++) {
                 cmp = compare_int_fields(max_generation_xml, generation,
                                          attributes[i]);
             }
@@ -631,6 +647,27 @@ do_dc_join_finalize(long long action, enum crmd_fsa_cause cause,
         controld_set_fsa_input_flags(R_HAVE_CIB);
     }
 
+    if (!pcmk__is_set(controld_globals.fsa_input_register, R_HAVE_CIB)) {
+        const pcmk__node_status_t *source =
+            pcmk__search_node_caches(0, max_generation_from, NULL,
+                                     pcmk__node_search_cluster_member);
+
+        if (!pcmk__cluster_is_node_active(source)) {
+            /* The node with the newest CIB is gone (for example, it was fenced
+             * while this join was delayed), so it can't send us its CIB.
+             * Start over with the nodes that are still active instead of
+             * waiting for the sync to time out. There is no need to wait for
+             * a transition in progress first: the new join will wait for it
+             * before it is finalized.
+             */
+            pcmk__warn("Restarting join-%d because %s, which has the newest "
+                       "CIB, is no longer active",
+                       current_join_id, max_generation_from);
+            register_fsa_error(I_ELECTION_DC, NULL);
+            return;
+        }
+    }
+
     if (!controld_globals.transition_graph->complete) {
         pcmk__warn("Delaying join-%d finalization while transition in progress",
                    current_join_id);
@@ -691,7 +728,17 @@ finalize_sync_callback(xmlNode * msg, int call_id, int rc, xmlNode * output, voi
                    sync_from, current_join_id, pcmk_strerror(rc));
 
         if (rc != -pcmk_err_old_data) {
-            record_failed_sync_node(sync_from, current_join_id);
+            const pcmk__node_status_t *node =
+                pcmk__search_node_caches(0, sync_from, NULL,
+                                         pcmk__node_search_cluster_member);
+
+            /* Don't remember a failure for a node that has already left: its
+             * entry would only be removed when it leaves again, so its next
+             * join would be rejected.
+             */
+            if (pcmk__cluster_is_node_active(node)) {
+                record_failed_sync_node(sync_from, current_join_id);
+            }
         }
 
         /* restart the whole join process */
@@ -885,7 +932,7 @@ done:
 }
 
 void
-finalize_join_for(gpointer key, gpointer value, gpointer user_data)
+finalize_join_for(void *key, void *value, void *user_data)
 {
     xmlNode *acknak = NULL;
     xmlNode *tmp1 = NULL;
@@ -954,7 +1001,7 @@ finalize_join_for(gpointer key, gpointer value, gpointer user_data)
             xmlNode *remotes = pcmk__xe_create(acknak, PCMK_XE_NODES);
 
             g_hash_table_iter_init(&iter, pcmk__remote_peer_cache);
-            while (g_hash_table_iter_next(&iter, NULL, (gpointer *) &node)) {
+            while (g_hash_table_iter_next(&iter, NULL, (void **) &node)) {
                 xmlNode *remote = NULL;
 
                 if (!node->conn_host) {
@@ -962,11 +1009,9 @@ finalize_join_for(gpointer key, gpointer value, gpointer user_data)
                 }
 
                 remote = pcmk__xe_create(remotes, PCMK_XE_NODE);
-                pcmk__xe_set_props(remote,
-                                   PCMK_XA_ID, node->name,
-                                   PCMK__XA_NODE_STATE, node->state,
-                                   PCMK__XA_CONNECTION_HOST, node->conn_host,
-                                   NULL);
+                pcmk__xe_set(remote, PCMK_XA_ID, node->name);
+                pcmk__xe_set(remote, PCMK__XA_NODE_STATE, node->state);
+                pcmk__xe_set(remote, PCMK__XA_CONNECTION_HOST, node->conn_host);
             }
         }
     }
@@ -1065,7 +1110,7 @@ int crmd_join_phase_count(enum controld_join_phase phase)
     GHashTableIter iter;
 
     g_hash_table_iter_init(&iter, pcmk__peer_cache);
-    while (g_hash_table_iter_next(&iter, NULL, (gpointer *) &peer)) {
+    while (g_hash_table_iter_next(&iter, NULL, (void **) &peer)) {
         if (controld_get_join_phase(peer) == phase) {
             count++;
         }
@@ -1079,7 +1124,7 @@ void crmd_join_phase_log(int level)
     GHashTableIter iter;
 
     g_hash_table_iter_init(&iter, pcmk__peer_cache);
-    while (g_hash_table_iter_next(&iter, NULL, (gpointer *) &peer)) {
+    while (g_hash_table_iter_next(&iter, NULL, (void **) &peer)) {
         do_crm_log(level, "join-%d: %s=%s", current_join_id, peer->name,
                    join_phase_text(controld_get_join_phase(peer)));
     }

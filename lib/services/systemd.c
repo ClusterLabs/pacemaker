@@ -1,5 +1,5 @@
 /*
- * Copyright 2012-2025 the Pacemaker project contributors
+ * Copyright 2012-2026 the Pacemaker project contributors
  *
  * The version control history for this file may have further details.
  *
@@ -600,8 +600,8 @@ invoke_unit_by_name(const char *arg_name, svc_action_t *op, char **path)
  * \note Usable as a GCompareFunc with g_list_sort().
  *       NULL is considered less than non-NULL.
  */
-static gint
-sort_str(gconstpointer a, gconstpointer b)
+static int
+sort_str(const void *a, const void *b)
 {
     if (!a && !b) {
         return 0;
@@ -777,6 +777,7 @@ systemd_unit_metadata(const char *name, int timeout)
     char *meta = NULL;
     char *desc = NULL;
     char *path = NULL;
+    gchar *desc_esc = NULL;
 
     if (invoke_unit_by_name(name, NULL, &path) == pcmk_rc_ok) {
         /* TODO: Worth a making blocking call for? Probably not. Possibly if cached. */
@@ -786,18 +787,12 @@ systemd_unit_metadata(const char *name, int timeout)
         desc = pcmk__assert_asprintf("Systemd unit file for %s", name);
     }
 
-    if (pcmk__xml_needs_escape(desc, pcmk__xml_escape_text)) {
-        gchar *escaped = pcmk__xml_escape(desc, pcmk__xml_escape_text);
-
-        meta = pcmk__assert_asprintf(METADATA_FORMAT, name, escaped, name);
-        g_free(escaped);
-
-    } else {
-        meta = pcmk__assert_asprintf(METADATA_FORMAT, name, desc, name);
-    }
+    desc_esc = pcmk__xml_escape(desc, pcmk__xml_escape_text);
+    meta = pcmk__assert_asprintf(METADATA_FORMAT, name, desc_esc, name);
 
     free(desc);
     free(path);
+    g_free(desc_esc);
     return meta;
 }
 
@@ -859,7 +854,7 @@ process_unit_method_reply(DBusMessage *reply, svc_action_t *op)
         if (!op->synchronous && start_stop) {
             // Should be set to unknown/pending already
             services__set_result(op, PCMK_OCF_UNKNOWN, PCMK_EXEC_PENDING, NULL);
-            pcmk__str_update(&(op->opaque->job_path), path);
+            pcmk__str_update(&op->opaque->job_path, path);
 
         } else {
             services__set_result(op, PCMK_OCF_OK, PCMK_EXEC_DONE, NULL);
@@ -1149,7 +1144,6 @@ done:
 
     free(unit_name);
 
-    // coverity[check_after_deref : FALSE]
     if (filename != NULL) {
         g_string_free(filename, TRUE);
     }
@@ -1186,7 +1180,6 @@ systemd_remove_override(const char *agent, int timeout)
 done:
     free(unit_name);
 
-    // coverity[check_after_deref : FALSE]
     if (filename != NULL) {
         g_string_free(filename, TRUE);
     }
@@ -1352,7 +1345,7 @@ invoke_unit_by_path(svc_action_t *op, const char *unit)
 }
 
 static gboolean
-systemd_timeout_callback(gpointer p)
+systemd_timeout_callback(void *p)
 {
     svc_action_t * op = p;
 
@@ -1370,7 +1363,7 @@ systemd_timeout_callback(gpointer p)
     } else {
         services__finalize_async_op(op);
     }
-    return FALSE;
+    return G_SOURCE_REMOVE;
 }
 
 /*!

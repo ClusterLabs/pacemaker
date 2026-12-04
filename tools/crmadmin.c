@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2025 the Pacemaker project contributors
+ * Copyright 2004-2026 the Pacemaker project contributors
  *
  * The version control history for this file may have further details.
  *
@@ -30,7 +30,7 @@ static enum {
 
 struct {
     gboolean health;
-    guint timeout;
+    unsigned int timeout;
     char *optarg;
     char *ipc_name;
     gboolean bash_export;
@@ -41,7 +41,8 @@ struct {
     .bash_export = FALSE
 };
 
-gboolean command_cb(const gchar *option_name, const gchar *optarg, gpointer data, GError **error);
+gboolean command_cb(const char *option_name, const char *optarg, void *data,
+                    GError **error);
 
 static GOptionEntry command_options[] = {
     { "status", 'S', 0, G_OPTION_ARG_CALLBACK, command_cb,
@@ -96,7 +97,8 @@ static GOptionEntry additional_options[] = {
 };
 
 gboolean
-command_cb(const gchar *option_name, const gchar *optarg, gpointer data, GError **error)
+command_cb(const char *option_name, const char *optarg, void *data,
+           GError **error)
 {
     if (!strcmp(option_name, "--status") || !strcmp(option_name, "-S")) {
         command = cmd_health;
@@ -123,13 +125,6 @@ command_cb(const gchar *option_name, const gchar *optarg, gpointer data, GError 
     return TRUE;
 }
 
-static pcmk__supported_format_t formats[] = {
-    PCMK__SUPPORTED_FORMAT_NONE,
-    PCMK__SUPPORTED_FORMAT_TEXT,
-    PCMK__SUPPORTED_FORMAT_XML,
-    { NULL, NULL, NULL }
-};
-
 #define DESC \
     "Notes:\n\n"                                                              \
     "DURATION in any command line option can be specified as an integer\n"    \
@@ -143,7 +138,7 @@ build_arg_context(pcmk__common_args_t *args, GOptionGroup **group) {
     GOptionContext *context = NULL;
 
     GOptionEntry extra_prog_entries[] = {
-        { "quiet", 'q', 0, G_OPTION_ARG_NONE, &(args->quiet),
+        { "quiet", 'q', 0, G_OPTION_ARG_NONE, &args->quiet,
           "Display only the essential query information",
           NULL },
 
@@ -181,7 +176,7 @@ main(int argc, char **argv)
     gchar **processed_args = pcmk__cmdline_preproc(argv, "itKNS");
     GOptionContext *context = build_arg_context(args, &output_group);
 
-    pcmk__register_formats(output_group, formats);
+    pcmk__register_formats(output_group, NULL);
     if (!g_option_context_parse_strv(context, &processed_args, &error)) {
         exit_code = CRM_EX_USAGE;
         goto done;

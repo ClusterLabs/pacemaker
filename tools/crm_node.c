@@ -16,6 +16,8 @@
 #include <errno.h>
 #include <sys/types.h>
 
+#include <glib.h>                       // gboolean, gchar, g_*, FALSE, G*, TRUE
+
 #include <crm/crm.h>
 #include <crm/common/mainloop.h>
 #include <crm/common/xml.h>
@@ -39,9 +41,12 @@ struct {
     .force_flag = FALSE
 };
 
-gboolean command_cb(const gchar *option_name, const gchar *optarg, gpointer data, GError **error);
-gboolean name_cb(const gchar *option_name, const gchar *optarg, gpointer data, GError **error);
-gboolean remove_cb(const gchar *option_name, const gchar *optarg, gpointer data, GError **error);
+gboolean command_cb(const char *option_name, const char *optarg, void *data,
+                    GError **error);
+gboolean name_cb(const char *option_name, const char *optarg, void *data,
+                 GError **error);
+gboolean remove_cb(const char *option_name, const char *optarg, void *data,
+                   GError **error);
 
 static GError *error = NULL;
 static GMainLoop *mainloop = NULL;
@@ -102,7 +107,9 @@ static pcmk__supported_format_t formats[] = {
 };
 
 gboolean
-command_cb(const gchar *option_name, const gchar *optarg, gpointer data, GError **error) {
+command_cb(const char *option_name, const char *optarg, void *data,
+           GError **error)
+{
     if (pcmk__str_eq("-i", option_name, pcmk__str_casei) || pcmk__str_eq("--cluster-id", option_name, pcmk__str_casei)) {
         options.command = 'i';
     } else if (pcmk__str_eq("-l", option_name, pcmk__str_casei) || pcmk__str_eq("--list", option_name, pcmk__str_casei)) {
@@ -122,14 +129,17 @@ command_cb(const gchar *option_name, const gchar *optarg, gpointer data, GError 
 }
 
 gboolean
-name_cb(const gchar *option_name, const gchar *optarg, gpointer data, GError **error) {
+name_cb(const char *option_name, const char *optarg, void *data, GError **error)
+{
     options.command = 'N';
-    pcmk__scan_min_int(optarg, &(options.nodeid), 0);
+    pcmk__scan_min_int(optarg, &options.nodeid, 0);
     return TRUE;
 }
 
 gboolean
-remove_cb(const gchar *option_name, const gchar *optarg, gpointer data, GError **error) {
+remove_cb(const char *option_name, const char *optarg, void *data,
+          GError **error)
+{
     if (optarg == NULL) {
         g_set_error(error, PCMK__EXITC_ERROR, CRM_EX_INVALID_PARAM, "-R option requires an argument");
         return FALSE;
@@ -155,11 +165,11 @@ static int
 node_id_xml(pcmk__output_t *out, va_list args) {
     uint32_t node_id = va_arg(args, uint32_t);
 
+    xmlNode *xml = NULL;
     char *id_s = pcmk__assert_asprintf("%" PRIu32, node_id);
 
-    pcmk__output_create_xml_node(out, PCMK_XE_NODE_INFO,
-                                 PCMK_XA_NODEID, id_s,
-                                 NULL);
+    xml = pcmk__output_create_xml_node(out, PCMK_XE_NODE_INFO);
+    pcmk__xe_set(xml, PCMK_XA_NODEID, id_s);
 
     free(id_s);
     return pcmk_rc_ok;
@@ -190,13 +200,13 @@ simple_node_list_xml(pcmk__output_t *out, va_list args)
 
     for (GList *node_iter = nodes; node_iter != NULL; node_iter = node_iter->next) {
         pcmk_controld_api_node_t *node = node_iter->data;
+        xmlNode *xml = NULL;
         char *id_s = pcmk__assert_asprintf("%" PRIu32, node->id);
 
-        pcmk__output_create_xml_node(out, PCMK_XE_NODE,
-                                     PCMK_XA_ID, id_s,
-                                     PCMK_XA_NAME, node->uname,
-                                     PCMK_XA_STATE, node->state,
-                                     NULL);
+        xml = pcmk__output_create_xml_node(out, PCMK_XE_NODE);
+        pcmk__xe_set(xml, PCMK_XA_ID, id_s);
+        pcmk__xe_set(xml, PCMK_XA_NAME, node->uname);
+        pcmk__xe_set(xml, PCMK_XA_STATE, node->state);
 
         free(id_s);
     }
@@ -222,12 +232,12 @@ node_name_xml(pcmk__output_t *out, va_list args) {
     uint32_t node_id = va_arg(args, uint32_t);
     const char *node_name = va_arg(args, const char *);
 
+    xmlNode *xml = NULL;
     char *id_s = pcmk__assert_asprintf("%" PRIu32, node_id);
 
-    pcmk__output_create_xml_node(out, PCMK_XE_NODE_INFO,
-                                 PCMK_XA_NODEID, id_s,
-                                 PCMK_XA_UNAME, node_name,
-                                 NULL);
+    xml = pcmk__output_create_xml_node(out, PCMK_XE_NODE_INFO);
+    pcmk__xe_set(xml, PCMK_XA_NODEID, id_s);
+    pcmk__xe_set(xml, PCMK_XA_UNAME, node_name);
 
     free(id_s);
     return pcmk_rc_ok;
@@ -272,13 +282,14 @@ partition_list_xml(pcmk__output_t *out, va_list args)
         pcmk_controld_api_node_t *node = node_iter->data;
 
         if (pcmk__str_eq(node->state, "member", pcmk__str_none)) {
+            xmlNode *xml = NULL;
             char *id_s = pcmk__assert_asprintf("%" PRIu32, node->id);
 
-            pcmk__output_create_xml_node(out, PCMK_XE_NODE,
-                                         PCMK_XA_ID, id_s,
-                                         PCMK_XA_NAME, node->uname,
-                                         PCMK_XA_STATE, node->state,
-                                         NULL);
+            xml = pcmk__output_create_xml_node(out, PCMK_XE_NODE);
+            pcmk__xe_set(xml, PCMK_XA_ID, id_s);
+            pcmk__xe_set(xml, PCMK_XA_NAME, node->uname);
+            pcmk__xe_set(xml, PCMK_XA_STATE, node->state);
+
             free(id_s);
         }
     }
@@ -300,10 +311,11 @@ PCMK__OUTPUT_ARGS("quorum", "bool")
 static int
 quorum_xml(pcmk__output_t *out, va_list args) {
     bool have_quorum = va_arg(args, int);
+    xmlNode *xml = NULL;
 
-    pcmk__output_create_xml_node(out, PCMK_XE_CLUSTER_INFO,
-                                 PCMK_XA_QUORUM, pcmk__btoa(have_quorum),
-                                 NULL);
+    xml = pcmk__output_create_xml_node(out, PCMK_XE_CLUSTER_INFO);
+    pcmk__xe_set_bool(xml, PCMK_XA_QUORUM, have_quorum);
+
     return pcmk_rc_ok;
 }
 
@@ -322,8 +334,8 @@ static pcmk__message_entry_t fmt_functions[] = {
     { NULL, NULL, NULL }
 };
 
-static gint
-sort_node(gconstpointer a, gconstpointer b)
+static int
+sort_node(const void *a, const void *b)
 {
     const pcmk_controld_api_node_t *node_a = a;
     const pcmk_controld_api_node_t *node_b = b;
@@ -731,7 +743,7 @@ remove_node(const char *target_uname)
         node_name = target_uname;
     }
 
-    for (int i = 0; i < PCMK__NELEM(servers); ++i) {
+    for (int i = 0; i < G_N_ELEMENTS(servers); ++i) {
         rc = purge_node_from(servers[i], node_name, nodeid);
         if (rc != pcmk_rc_ok) {
             exit_code = pcmk_rc2exitc(rc);
@@ -756,7 +768,7 @@ build_arg_context(pcmk__common_args_t *args, GOptionGroup **group) {
     GOptionContext *context = NULL;
 
     GOptionEntry extra_prog_entries[] = {
-        { "quiet", 'Q', 0, G_OPTION_ARG_NONE, &(args->quiet),
+        { "quiet", 'Q', 0, G_OPTION_ARG_NONE, &args->quiet,
           "Be less descriptive in output.",
           NULL },
 

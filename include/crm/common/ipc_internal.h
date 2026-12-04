@@ -19,7 +19,7 @@
 #include <sys/uio.h>                // struct iovec
 #include <sys/types.h>              // uid_t, gid_t, pid_t, size_t
 
-#include <glib.h>                   // guint, gpointer, GQueue, ...
+#include <glib.h>                   // GQueue, ...
 #include <libxml/tree.h>            // xmlNode
 #include <qb/qbipcs.h>              // qb_ipcs_connection_t, ...
 
@@ -168,7 +168,6 @@ typedef struct {
     pcmk__remote_t *remote;     /* TCP/TLS */
 
     unsigned int queue_backlog; /* IPC queue length after last flush */
-    unsigned int queue_max;     /* Evict client whose queue grows this big */
 } pcmk__client_t;
 
 #define pcmk__set_client_flags(client, flags_to_set) do {               \
@@ -199,8 +198,8 @@ typedef struct {
                                          #flags_to_clear);                  \
     } while (0)
 
-guint pcmk__ipc_client_count(void);
-void pcmk__foreach_ipc_client(GHFunc func, gpointer user_data);
+unsigned int pcmk__ipc_client_count(void);
+void pcmk__foreach_ipc_client(GHFunc func, void *user_data);
 
 void pcmk__client_cleanup(void);
 
@@ -209,11 +208,10 @@ pcmk__client_t *pcmk__find_client_by_id(const char *id);
 const char *pcmk__client_name(const pcmk__client_t *c);
 const char *pcmk__client_type_str(uint64_t client_type);
 
-pcmk__client_t *pcmk__new_unauth_client(void *key);
-pcmk__client_t *pcmk__new_client(qb_ipcs_connection_t *c, uid_t uid, gid_t gid);
+pcmk__client_t *pcmk__new_unauth_client(void);
+pcmk__client_t *pcmk__new_client(qb_ipcs_connection_t *c, uid_t uid);
 void pcmk__free_client(pcmk__client_t *c);
 void pcmk__drop_all_clients(qb_ipcs_service_t *s);
-void pcmk__set_client_queue_max(pcmk__client_t *client, const char *qmax);
 
 xmlNode *pcmk__ipc_create_ack_as(const char *function, int line, uint32_t flags,
                                  const char *ver, crm_exit_t status);
@@ -227,7 +225,7 @@ int pcmk__ipc_send_ack_as(const char *function, int line, pcmk__client_t *c,
     pcmk__ipc_send_ack_as(__func__, __LINE__, (c), (req), (flags), (ver), (st))
 
 int pcmk__ipc_prepare_iov(uint32_t request, const GString *message,
-                          uint16_t index, struct iovec **result, ssize_t *bytes);
+                          uint16_t index, struct iovec **result);
 int pcmk__ipc_send_xml(pcmk__client_t *c, uint32_t request,
                        const xmlNode *message, uint32_t flags);
 int pcmk__ipc_send_iov(pcmk__client_t *c, struct iovec *iov, uint32_t flags);
@@ -239,6 +237,8 @@ int pcmk__client_pid(qb_ipcs_connection_t *c);
 
 void pcmk__serve_attrd_ipc(qb_ipcs_service_t **ipcs,
                            struct qb_ipcs_service_handlers *cb);
+void pcmk__serve_controld_ipc(qb_ipcs_service_t **ipcs,
+                              struct qb_ipcs_service_handlers *cb);
 void pcmk__serve_execd_ipc(qb_ipcs_service_t **ipcs,
                            struct qb_ipcs_service_handlers *cb);
 void pcmk__serve_fenced_ipc(qb_ipcs_service_t **ipcs,
@@ -247,17 +247,11 @@ void pcmk__serve_pacemakerd_ipc(qb_ipcs_service_t **ipcs,
                                 struct qb_ipcs_service_handlers *cb);
 void pcmk__serve_schedulerd_ipc(qb_ipcs_service_t **ipcs,
                                 struct qb_ipcs_service_handlers *cb);
-qb_ipcs_service_t *pcmk__serve_controld_ipc(struct qb_ipcs_service_handlers *cb);
 
 void pcmk__serve_based_ipc(qb_ipcs_service_t **ipcs_ro,
                            qb_ipcs_service_t **ipcs_rw,
-                           qb_ipcs_service_t **ipcs_shm,
                            struct qb_ipcs_service_handlers *ro_cb,
                            struct qb_ipcs_service_handlers *rw_cb);
-
-void pcmk__stop_based_ipc(qb_ipcs_service_t *ipcs_ro,
-        qb_ipcs_service_t *ipcs_rw,
-        qb_ipcs_service_t *ipcs_shm);
 
 static inline const char *
 pcmk__ipc_sys_name(const char *ipc_name, const char *fallback)

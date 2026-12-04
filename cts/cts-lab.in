@@ -9,69 +9,60 @@
 __copyright__ = "Copyright 2001-2026 the Pacemaker project contributors"
 __license__ = "GNU General Public License version 2 or later (GPLv2+) WITHOUT ANY WARRANTY"
 
+from functools import partial
 import signal
 import sys
 
 from pacemaker._cts.CTS import CtsLab
-from pacemaker._cts.cmcorosync import Corosync2
 from pacemaker._cts.audits import audit_list
+from pacemaker._cts.cmcorosync import Corosync2
+from pacemaker._cts.environment import Environment
 from pacemaker._cts import logging
 from pacemaker._cts.scenarios import AllOnce, Boot, BootCluster, LeaveBooted, RandomTests, Sequence
 from pacemaker._cts.tests import test_list
 
-# These are globals so they can be used by the signal handler.
-scenario = None
-logging.add_stderr()
 
-
-def sig_handler(signum, _frame):
-    """Handle the given signal number."""
+def term_handler(scenario, signum, _frame):
+    """Handle a SIGTERM by exiting gracefully."""
     logging.log(f"Interrupted by signal {signum}")
 
     if scenario:
         scenario.summarize()
+        scenario.teardown()
 
-    if signum == 15:
-        if scenario:
-            scenario.teardown()
-
-        sys.exit(1)
+    sys.exit(1)
 
 
 def plural_s(n):
     """Return a string suffix depending on whether or not n is > 1."""
-    if n == 1:
-        return ""
-
-    return "S"
+    return "" if n == 1 else "S"
 
 
-if __name__ == '__main__':
-    environment = CtsLab(sys.argv[1:])
-    iters = environment["iterations"]
-    tests = []
+def main():
+    """Run Pacemaker CTS lab as specified by arguments."""
+    logging.add_stderr()
 
-    # Set the signal handler
-    signal.signal(15, sig_handler)
-    signal.signal(10, sig_handler)
+    env = Environment(sys.argv[1:])
+    lab = CtsLab(env)
+    iters = lab["iterations"]
 
     # Create the Cluster Manager object.
     # Currently Corosync2 is the only available cluster manager.
-    cm = Corosync2()
+    cm = Corosync2(env)
 
-    if environment["TruncateLog"]:
-        if environment["OutputFile"] is None:
+    if lab["TruncateLog"]:
+        if lab["OutputFile"] is None:
             logging.log("Ignoring truncate request because no output file specified")
         else:
-            logging.log(f"Truncating {environment['OutputFile']}")
+            logging.log(f"Truncating {lab['OutputFile']}")
 
-            with open(environment["OutputFile"], "w", encoding="utf-8") as outputfile:
+            with open(lab["OutputFile"], "w", encoding="utf-8") as outputfile:
                 outputfile.truncate(0)
 
     audits = audit_list(cm)
+    tests = test_list(cm, env, audits)
 
-    if environment["ListTests"]:
-        tests = test_list(cm, audits)
+    if lab["ListTests"]:
         logging.log(f"Total {len(tests)} tests")
 
         for test in tests:
@@ -79,51 +70,54 @@ if __name__ == '__main__':
 
         sys.exit(0)
 
-    elif len(environment["tests"]) == 0:
-        tests = test_list(cm, audits)
+    if lab["tests"]:
+        # Get tests corresponding to the names in lab["tests"]
+        test_map = {test.name: test for test in tests}
 
-    else:
-        chosen = environment["tests"]
-        for test_case in chosen:
-            match = None
+        try:
+            tests = [test_map[test] for test in lab["tests"]]
 
-            for test in test_list(cm, audits):
-                if test.name == test_case:
-                    match = test
-
-            if not match:
-                logging.log("--choose: No applicable/valid tests chosen")
-                sys.exit(1)
-            else:
-                tests.append(match)
+        except KeyError as e:
+            logging.log(f"--choose: Test {e} is invalid or not applicable")
+            sys.exit(1)
 
     # Scenario selection
-    if environment["scenario"] == "all-once":
+    if lab["scenario"] == "all-once":
         iters = len(tests)
-        scenario = AllOnce(cm, [BootCluster(cm, environment)], audits, tests)
-    elif environment["scenario"] == "sequence":
-        scenario = Sequence(cm, [BootCluster(cm, environment)], audits, tests)
-    elif environment["scenario"] == "boot":
-        scenario = Boot(cm, [LeaveBooted(cm, environment)], audits, [])
+        scenario = AllOnce(cm, [BootCluster(cm)], audits, tests)
+    elif lab["scenario"] == "sequence":
+        scenario = Sequence(cm, [BootCluster(cm)], audits, tests)
+    elif lab["scenario"] == "boot":
+        scenario = Boot(cm, [LeaveBooted(cm)], audits, [])
     else:
-        scenario = RandomTests(cm, [BootCluster(cm, environment)], audits, tests)
+        scenario = RandomTests(cm, [BootCluster(cm)], audits, tests)
 
     logging.log(f">>>>>>>>>>>>>>>> BEGINNING {iters!r} TEST{plural_s(iters)}")
-    logging.log(f"Schema:                 {environment['Schema']}")
+    logging.log(f"Schema:                 {lab['Schema']}")
     logging.log(f"Scenario:               {scenario.__doc__}")
-    logging.log(f"CTS Exerciser:          {environment['cts-exerciser']}")
-    logging.log(f"CTS Logfile:            {environment['OutputFile']}")
-    if "syslogd" in environment:
-        logging.log(f"Syslog variant:         {environment['syslogd']}")
-    logging.log(f"System log files:       {environment['LogFileName']}")
+    logging.log(f"CTS Exerciser:          {lab['cts-exerciser']}")
+    logging.log(f"CTS Logfile:            {lab['OutputFile']}")
 
-    if "IPBase" in environment:
-        logging.log(f"Base IP for resources:  {environment['IPBase']}")
+    if "syslogd" in lab:
+        logging.log(f"Syslog variant:         {lab['syslogd']}")
 
-    logging.log(f"Cluster starts at boot: {environment['at-boot']}")
+    logging.log(f"System log files:       {lab['LogFileName']}")
 
-    environment.dump()
-    rc = environment.run(scenario, iters)
+    if "IPBase" in lab:
+        logging.log(f"Base IP for resources:  {lab['IPBase']}")
+
+    logging.log(f"Cluster starts at boot: {lab['at-boot']}")
+
+    lab.dump()
+
+    # On SIGTERM during lab run, print a summary and do teardown
+    signal.signal(15, partial(term_handler, scenario))
+
+    rc = lab.run(scenario, iters)
     sys.exit(rc)
+
+
+if __name__ == '__main__':
+    main()
 
 # vim: set filetype=python:

@@ -343,7 +343,7 @@ pcmk__clone_apply_coloc_score(pcmk_resource_t *dependent,
             chosen = instance->priv->fns->location(instance, NULL,
                                                    pcmk__rsc_node_assigned);
             if ((chosen != NULL)
-                && !is_set_recursive(instance, pcmk__rsc_blocked, TRUE)) {
+                && !pcmk__is_set_recursive(instance, pcmk__rsc_blocked)) {
                 pcmk__rsc_trace(primary, "Allowing %s: %s %d",
                                 colocation->id, pcmk__node_name(chosen),
                                 chosen->assign->score);
@@ -448,7 +448,7 @@ pcmk__clone_apply_location(pcmk_resource_t *rsc, pcmk__location_t *location)
 
 // GFunc wrapper for calling the action_flags() resource method
 static void
-call_action_flags(gpointer data, gpointer user_data)
+call_action_flags(void *data, void *user_data)
 {
     pcmk_resource_t *rsc = user_data;
 
@@ -512,7 +512,7 @@ rsc_probed_on(const pcmk_resource_t *rsc, const pcmk_node_t *node)
         pcmk_node_t *known_node = NULL;
 
         g_hash_table_iter_init(&iter, rsc->priv->probed_nodes);
-        while (g_hash_table_iter_next(&iter, NULL, (gpointer *) &known_node)) {
+        while (g_hash_table_iter_next(&iter, NULL, (void **) &known_node)) {
             if (pcmk__same_node(node, known_node)) {
                 return true;
             }

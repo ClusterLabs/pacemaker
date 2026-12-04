@@ -100,7 +100,7 @@ static bool
 too_many_fencing_failures(const char *target)
 {
     GHashTableIter iter;
-    gpointer value = NULL;
+    void *value = NULL;
 
     if (fencing_fail_counts == NULL) {
         return false;
@@ -108,7 +108,7 @@ too_many_fencing_failures(const char *target)
 
     if (target == NULL) {
         g_hash_table_iter_init(&iter, fencing_fail_counts);
-        while (g_hash_table_iter_next(&iter, (gpointer *) &target, &value)) {
+        while (g_hash_table_iter_next(&iter, (void **) &target, &value)) {
             if (GPOINTER_TO_INT(value) >= fencing_max_attempts) {
                 goto too_many;
             }
@@ -151,8 +151,8 @@ controld_reset_fencing_fail_count(const char *target)
 static void
 increment_fencing_fail_count(const char *target)
 {
-    gpointer key = NULL;
-    gpointer value = NULL;
+    void *key = NULL;
+    void *value = NULL;
 
     if (fencing_fail_counts == NULL) {
         fencing_fail_counts = pcmk__strikey_table(free, NULL);
@@ -160,7 +160,7 @@ increment_fencing_fail_count(const char *target)
 
     if (g_hash_table_lookup_extended(fencing_fail_counts, target, &key,
                                      &value)) {
-        gpointer new_value = GINT_TO_POINTER(GPOINTER_TO_INT(value) + 1);
+        void *new_value = GINT_TO_POINTER(GPOINTER_TO_INT(value) + 1);
 
         // Increment value in the table without freeing key
         g_hash_table_steal(fencing_fail_counts, key);
@@ -386,7 +386,7 @@ controld_execute_fencing_cleanup(void)
  */
 
 static stonith_t *fencer_api = NULL;
-static mainloop_timer_t *controld_fencer_connect_timer = NULL;
+static pcmk__main_loop_timer_t *controld_fencer_connect_timer = NULL;
 static char *te_client_id = NULL;
 
 static bool
@@ -443,9 +443,19 @@ destroy_fencer_connection(stonith_t *st, stonith_event_t *e)
 
     if (pcmk__is_set(controld_globals.fsa_input_register, R_ST_REQUIRED)) {
         pcmk__err("Lost fencer connection (will attempt to reconnect)");
-        if (!mainloop_timer_running(controld_fencer_connect_timer)) {
-            mainloop_timer_start(controld_fencer_connect_timer);
+
+        /* @TODO controld_fencer_connect_timer may be NULL if
+         * controld_timer_fencer_connect() made the connection in a blocking
+         * manner. However, we may have still registered this function as a
+         * notification callback in that case. Check whether this is correct or
+         * needs improvement.
+         */
+        if ((controld_fencer_connect_timer != NULL)
+            && !pcmk__main_loop_timer_running(controld_fencer_connect_timer)) {
+
+            pcmk__main_loop_timer_start(controld_fencer_connect_timer);
         }
+
     } else {
         pcmk__info("Disconnected from fencer");
     }
@@ -648,17 +658,12 @@ handle_fence_notification(stonith_t *st, stonith_event_t *event)
  *       30 attempts, meaning the controller could be blocked as long as 58s.
  */
 gboolean
-controld_timer_fencer_connect(gpointer user_data)
+controld_timer_fencer_connect(void *user_data)
 {
     int rc = pcmk_ok;
 
     if (fencer_api == NULL) {
         fencer_api = stonith__api_new();
-        if (fencer_api == NULL) {
-            pcmk__err("Could not connect to fencer: API memory allocation "
-                      "failed");
-            return G_SOURCE_REMOVE;
-        }
     }
 
     if (fencer_api->state != stonith_disconnected) {
@@ -679,9 +684,9 @@ controld_timer_fencer_connect(gpointer user_data)
 
         if (controld_fencer_connect_timer == NULL) {
             controld_fencer_connect_timer =
-                mainloop_timer_add("controld_fencer_connect", 1000,
-                                   TRUE, controld_timer_fencer_connect,
-                                   GINT_TO_POINTER(TRUE));
+                pcmk__main_loop_timer_new("controld_fencer_connect", 1000,
+                                          controld_timer_fencer_connect,
+                                          GINT_TO_POINTER(TRUE));
         }
 
         if (rc != pcmk_ok) {
@@ -691,8 +696,8 @@ controld_timer_fencer_connect(gpointer user_data)
                              QB_XS " rc=%d",
                              pcmk_strerror(rc), rc);
 
-                if (!mainloop_timer_running(controld_fencer_connect_timer)) {
-                    mainloop_timer_start(controld_fencer_connect_timer);
+                if (!pcmk__main_loop_timer_running(controld_fencer_connect_timer)) {
+                    pcmk__main_loop_timer_start(controld_fencer_connect_timer);
                 }
 
                 return G_SOURCE_CONTINUE;
@@ -740,13 +745,14 @@ controld_disconnect_fencer(bool destroy)
             g_clear_pointer(&fencer_api, fencer_api->cmds->free);
         }
 
-        g_clear_pointer(&controld_fencer_connect_timer, mainloop_timer_del);
+        g_clear_pointer(&controld_fencer_connect_timer,
+                        pcmk__main_loop_timer_free);
         g_clear_pointer(&te_client_id, free);
     }
 }
 
 static gboolean
-sync_fencing_history(gpointer user_data)
+sync_fencing_history(void *user_data)
 {
     if ((fencer_api != NULL) && (fencer_api->state != stonith_disconnected)) {
         stonith_history_t *history = NULL;
@@ -995,13 +1001,19 @@ void
 controld_validate_fencing_watchdog_timeout(const char *value)
 {
     const char *our_nodename = controld_globals.cluster->priv->node_name;
+    long long timeout_ms = 0;
+
+    timeout_ms = pcmk__parse_fencing_watchdog_timeout(value);
+    if (timeout_ms == 0) {
+        return;
+    }
 
     // Validate only if the timeout will be used
     if ((fencer_api != NULL) && (fencer_api->state != stonith_disconnected)
         && stonith__watchdog_fencing_enabled_for_node_api(fencer_api,
                                                           our_nodename)) {
 
-        pcmk__valid_fencing_watchdog_timeout(value);
+        pcmk__valid_fencing_watchdog_timeout(timeout_ms);
     }
 }
 
@@ -1016,19 +1028,26 @@ controld_validate_fencing_watchdog_timeout(const char *value)
  */
 
 static crm_trigger_t *fencing_history_sync_trigger = NULL;
-static mainloop_timer_t *fencing_history_sync_timer_short = NULL;
-static mainloop_timer_t *fencing_history_sync_timer_long = NULL;
+static pcmk__main_loop_timer_t *fencing_history_sync_timer_short = NULL;
+static pcmk__main_loop_timer_t *fencing_history_sync_timer_long = NULL;
 
 void
 controld_cleanup_fencing_history_sync(stonith_t *st, bool free_timers)
 {
     if (free_timers) {
-        g_clear_pointer(&fencing_history_sync_timer_short, mainloop_timer_del);
-        g_clear_pointer(&fencing_history_sync_timer_long, mainloop_timer_del);
+        g_clear_pointer(&fencing_history_sync_timer_short,
+                        pcmk__main_loop_timer_free);
+        g_clear_pointer(&fencing_history_sync_timer_long,
+                        pcmk__main_loop_timer_free);
 
     } else {
-        mainloop_timer_stop(fencing_history_sync_timer_short);
-        mainloop_timer_stop(fencing_history_sync_timer_long);
+        if (fencing_history_sync_timer_short != NULL) {
+            pcmk__main_loop_timer_stop(fencing_history_sync_timer_short);
+        }
+
+        if (fencing_history_sync_timer_long != NULL) {
+            pcmk__main_loop_timer_stop(fencing_history_sync_timer_long);
+        }
     }
 
     if (st) {
@@ -1044,10 +1063,10 @@ fencing_history_synced(stonith_t *st, stonith_event_t *st_event)
 }
 
 static gboolean
-fencing_history_sync_set_trigger(gpointer user_data)
+fencing_history_sync_set_trigger(void *user_data)
 {
     mainloop_set_trigger(fencing_history_sync_trigger);
-    return FALSE;
+    return G_SOURCE_REMOVE;
 }
 
 void
@@ -1079,24 +1098,24 @@ controld_trigger_fencing_history_sync(bool long_timeout)
     if (long_timeout) {
         if (fencing_history_sync_timer_long == NULL) {
             fencing_history_sync_timer_long =
-                mainloop_timer_add("history_sync_long", 30000,
-                                   FALSE, fencing_history_sync_set_trigger,
-                                   NULL);
+                pcmk__main_loop_timer_new("history_sync_long", 30000,
+                                          fencing_history_sync_set_trigger,
+                                          NULL);
         }
         pcmk__info("Fence history will be synchronized cluster-wide within 30 "
                    "seconds");
-        mainloop_timer_start(fencing_history_sync_timer_long);
+        pcmk__main_loop_timer_start(fencing_history_sync_timer_long);
 
     } else {
         if (fencing_history_sync_timer_short == NULL) {
             fencing_history_sync_timer_short =
-                mainloop_timer_add("history_sync_short", 5000,
-                                   FALSE, fencing_history_sync_set_trigger,
-                                   NULL);
+                pcmk__main_loop_timer_new("history_sync_short", 5000,
+                                          fencing_history_sync_set_trigger,
+                                          NULL);
         }
         pcmk__info("Fence history will be synchronized cluster-wide within 5 "
                    "seconds");
-        mainloop_timer_start(fencing_history_sync_timer_short);
+        pcmk__main_loop_timer_start(fencing_history_sync_timer_short);
     }
 
 }

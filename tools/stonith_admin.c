@@ -22,7 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <glib.h>                   // gboolean, gchar, etc.
+#include <glib.h>                   // g_*, G*, MIN, etc.
 
 #include <crm/crm.h>
 #include <crm/common/ipc.h>
@@ -73,11 +73,16 @@ struct {
     .delay = 0
 };
 
-gboolean add_env_params(const gchar *option_name, const gchar *optarg, gpointer data, GError **error);
-gboolean add_fencing_device(const gchar *option_name, const gchar *optarg, gpointer data, GError **error);
-gboolean add_fencing_params(const gchar *option_name, const gchar *optarg, gpointer data, GError **error);
-gboolean add_tolerance(const gchar *option_name, const gchar *optarg, gpointer data, GError **error);
-gboolean set_tag(const gchar *option_name, const gchar *optarg, gpointer data, GError **error);
+gboolean add_env_params(const char *option_name, const char *optarg, void *data,
+                        GError **error);
+gboolean add_fencing_device(const char *option_name, const char *optarg,
+                            void *data, GError **error);
+gboolean add_fencing_params(const char *option_name, const char *optarg,
+                            void *data, GError **error);
+gboolean add_tolerance(const char *option_name, const char *optarg, void *data,
+                       GError **error);
+gboolean set_tag(const char *option_name, const char *optarg, void *data,
+                 GError **error);
 
 #define INDENT "                                    "
 
@@ -239,7 +244,9 @@ static const int st_opts = st_opt_sync_call|st_opt_allow_self_fencing;
 static char *name = NULL;
 
 gboolean
-add_env_params(const gchar *option_name, const gchar *optarg, gpointer data, GError **error) {
+add_env_params(const char *option_name, const char *optarg, void *data,
+               GError **error)
+{
     char *key = pcmk__assert_asprintf("OCF_RESKEY_%s", optarg);
     const char *env = getenv(key);
     gboolean retval = TRUE;
@@ -262,7 +269,7 @@ add_env_params(const gchar *option_name, const gchar *optarg, gpointer data, GEr
 }
 
 gboolean
-add_fencing_device(const gchar *option_name, const gchar *optarg, gpointer data,
+add_fencing_device(const char *option_name, const char *optarg, void *data,
                    GError **error)
 {
     options.devices = g_list_append(options.devices, pcmk__str_copy(optarg));
@@ -270,7 +277,9 @@ add_fencing_device(const gchar *option_name, const gchar *optarg, gpointer data,
 }
 
 gboolean
-add_tolerance(const gchar *option_name, const gchar *optarg, gpointer data, GError **error) {
+add_tolerance(const char *option_name, const char *optarg, void *data,
+              GError **error)
+{
     // pcmk__request_fencing() expects an unsigned int
     long long tolerance_ms = 0;
 
@@ -280,13 +289,13 @@ add_tolerance(const gchar *option_name, const gchar *optarg, gpointer data, GErr
         // @COMPAT Treat as an error and return FALSE?
         pcmk__warn("Ignoring invalid tolerance '%s'", optarg);
     } else {
-        options.tolerance_ms = (unsigned int) QB_MIN(tolerance_ms, UINT_MAX);
+        options.tolerance_ms = (unsigned int) MIN(tolerance_ms, UINT_MAX);
     }
     return TRUE;
 }
 
 gboolean
-add_fencing_params(const gchar *option_name, const gchar *optarg, gpointer data,
+add_fencing_params(const char *option_name, const char *optarg, void *data,
                    GError **error)
 {
     gchar *name = NULL;
@@ -317,7 +326,8 @@ add_fencing_params(const gchar *option_name, const gchar *optarg, gpointer data,
 }
 
 gboolean
-set_tag(const gchar *option_name, const gchar *optarg, gpointer data, GError **error) {
+set_tag(const char *option_name, const char *optarg, void *data, GError **error)
+{
     free(name);
     name = pcmk__assert_asprintf("%s.%s", crm_system_name, optarg);
     return TRUE;
@@ -328,7 +338,7 @@ build_arg_context(pcmk__common_args_t *args, GOptionGroup **group) {
     GOptionContext *context = NULL;
 
     GOptionEntry extra_prog_entries[] = {
-        { "quiet", 'q', 0, G_OPTION_ARG_NONE, &(args->quiet),
+        { "quiet", 'q', 0, G_OPTION_ARG_NONE, &args->quiet,
           "Be less descriptive in output.",
           NULL },
 
@@ -560,11 +570,11 @@ main(int argc, char **argv)
     out->quiet = args->quiet;
 
     st = stonith__api_new();
-    if (st == NULL) {
-        rc = -ENOMEM;
-    } else if (!no_connect) {
+
+    if (!no_connect) {
         rc = st->cmds->connect(st, name, NULL);
     }
+
     if (rc < 0) {
         out->err(out, "Could not connect to fencer: %s", pcmk_strerror(rc));
         exit_code = CRM_EX_DISCONNECT;
@@ -608,7 +618,8 @@ main(int argc, char **argv)
             /* register_device wants a stonith_key_value_t instead of a GHashTable */
             stonith_key_value_t *params = NULL;
             GHashTableIter iter;
-            gpointer key, val;
+            void *key = NULL;
+            void *val = NULL;
 
             if (options.params != NULL) {
                 g_hash_table_iter_init(&iter, options.params);

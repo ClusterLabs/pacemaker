@@ -127,7 +127,8 @@ add_root_node(pcmk__output_t *out)
 }
 
 static void
-xml_free_priv(pcmk__output_t *out) {
+xml_free_priv(pcmk__output_t *out)
+{
     private_data_t *priv = NULL;
 
     if (out == NULL || out->priv == NULL) {
@@ -150,7 +151,8 @@ xml_free_priv(pcmk__output_t *out) {
 }
 
 static bool
-xml_init(pcmk__output_t *out) {
+xml_init(pcmk__output_t *out)
+{
     private_data_t *priv = NULL;
 
     pcmk__assert(out != NULL);
@@ -173,7 +175,8 @@ xml_init(pcmk__output_t *out) {
 }
 
 static void
-add_error_node(gpointer data, gpointer user_data) {
+add_error_node(void *data, void *user_data)
+{
     const char *str = (const char *) data;
     xmlNodePtr node = (xmlNodePtr) user_data;
 
@@ -182,7 +185,9 @@ add_error_node(gpointer data, gpointer user_data) {
 }
 
 static void
-xml_finish(pcmk__output_t *out, crm_exit_t exit_status, bool print, void **copy_dest) {
+xml_finish(pcmk__output_t *out, crm_exit_t exit_status, bool print,
+           void **copy_dest)
+{
     private_data_t *priv = NULL;
     xmlNodePtr node;
 
@@ -207,20 +212,14 @@ xml_finish(pcmk__output_t *out, crm_exit_t exit_status, bool print, void **copy_
             node = node->next;
         }
     } else {
-        char *rc_as_str = pcmk__itoa(exit_status);
-
         node = pcmk__xe_create(priv->root, PCMK_XE_STATUS);
-        pcmk__xe_set_props(node,
-                           PCMK_XA_CODE, rc_as_str,
-                           PCMK_XA_MESSAGE, crm_exit_str(exit_status),
-                           NULL);
+        pcmk__xe_set_int(node, PCMK_XA_CODE, exit_status);
+        pcmk__xe_set(node, PCMK_XA_MESSAGE, crm_exit_str(exit_status));
 
         if (g_slist_length(priv->errors) > 0) {
             xmlNodePtr errors_node = pcmk__xe_create(node, PCMK_XE_ERRORS);
-            g_slist_foreach(priv->errors, add_error_node, (gpointer) errors_node);
+            g_slist_foreach(priv->errors, add_error_node, (void *) errors_node);
         }
-
-        free(rc_as_str);
     }
 
     if (print) {
@@ -233,7 +232,8 @@ xml_finish(pcmk__output_t *out, crm_exit_t exit_status, bool print, void **copy_
 }
 
 static void
-xml_reset(pcmk__output_t *out) {
+xml_reset(pcmk__output_t *out)
+{
     pcmk__assert(out != NULL);
 
     out->dest = freopen(NULL, "w", out->dest);
@@ -245,17 +245,14 @@ xml_reset(pcmk__output_t *out) {
 
 static void
 xml_subprocess_output(pcmk__output_t *out, int exit_status,
-                      const char *proc_stdout, const char *proc_stderr) {
+                      const char *proc_stdout, const char *proc_stderr)
+{
     xmlNodePtr node, child_node;
-    char *rc_as_str = NULL;
 
     pcmk__assert(out != NULL);
 
-    rc_as_str = pcmk__itoa(exit_status);
-
-    node = pcmk__output_xml_create_parent(out, PCMK_XE_COMMAND,
-                                          PCMK_XA_CODE, rc_as_str,
-                                          NULL);
+    node = pcmk__output_xml_create_parent(out, PCMK_XE_COMMAND);
+    pcmk__xe_set_int(node, PCMK_XA_CODE, exit_status);
 
     if (proc_stdout != NULL) {
         child_node = pcmk__xe_create(node, PCMK_XE_OUTPUT);
@@ -268,29 +265,28 @@ xml_subprocess_output(pcmk__output_t *out, int exit_status,
         pcmk__xe_set_content(child_node, "%s", proc_stderr);
         pcmk__xe_set(child_node, PCMK_XA_SOURCE, "stderr");
     }
-
-    free(rc_as_str);
 }
 
 static void
 xml_version(pcmk__output_t *out)
 {
-    const char *author = "Andrew Beekhof and the Pacemaker project "
-                         "contributors";
+    xmlNode *xml = NULL;
+
     pcmk__assert(out != NULL);
 
-    pcmk__output_create_xml_node(out, PCMK_XE_VERSION,
-                                 PCMK_XA_PROGRAM, "Pacemaker",
-                                 PCMK_XA_VERSION, PACEMAKER_VERSION,
-                                 PCMK_XA_AUTHOR, author,
-                                 PCMK_XA_BUILD, BUILD_VERSION,
-                                 PCMK_XA_FEATURES, CRM_FEATURES,
-                                 NULL);
+    xml = pcmk__output_create_xml_node(out, PCMK_XE_VERSION);
+    pcmk__xe_set(xml, PCMK_XA_PROGRAM, "Pacemaker");
+    pcmk__xe_set(xml, PCMK_XA_VERSION, PACEMAKER_VERSION);
+    pcmk__xe_set(xml, PCMK_XA_AUTHOR,
+                 "Andrew Beekhof and the Pacemaker project contributors");
+    pcmk__xe_set(xml, PCMK_XA_BUILD, BUILD_VERSION);
+    pcmk__xe_set(xml, PCMK_XA_FEATURES, CRM_FEATURES);
 }
 
 G_GNUC_PRINTF(2, 3)
 static void
-xml_err(pcmk__output_t *out, const char *format, ...) {
+xml_err(pcmk__output_t *out, const char *format, ...)
+{
     private_data_t *priv = NULL;
     int len = 0;
     char *buf = NULL;
@@ -311,18 +307,20 @@ xml_err(pcmk__output_t *out, const char *format, ...) {
 
 G_GNUC_PRINTF(2, 3)
 static int
-xml_info(pcmk__output_t *out, const char *format, ...) {
+xml_info(pcmk__output_t *out, const char *format, ...)
+{
     return pcmk_rc_no_output;
 }
 
 static void
-xml_output_xml(pcmk__output_t *out, const char *name, const char *buf) {
+xml_output_xml(pcmk__output_t *out, const char *name, const char *buf)
+{
     xmlNodePtr parent = NULL;
     xmlNodePtr cdata_node = NULL;
 
     pcmk__assert(out != NULL);
 
-    parent = pcmk__output_create_xml_node(out, name, NULL);
+    parent = pcmk__output_create_xml_node(out, name);
     if (parent == NULL) {
         return;
     }
@@ -333,8 +331,9 @@ xml_output_xml(pcmk__output_t *out, const char *name, const char *buf) {
 
 G_GNUC_PRINTF(4, 5)
 static void
-xml_begin_list(pcmk__output_t *out, const char *singular_noun, const char *plural_noun,
-               const char *format, ...) {
+xml_begin_list(pcmk__output_t *out, const char *singular_noun,
+               const char *plural_noun, const char *format, ...)
+{
     va_list ap;
     char *name = NULL;
     char *buf = NULL;
@@ -361,11 +360,12 @@ xml_begin_list(pcmk__output_t *out, const char *singular_noun, const char *plura
     }
 
     if (priv->list_element) {
-        pcmk__output_xml_create_parent(out, PCMK_XE_LIST,
-                                       PCMK_XA_NAME, name,
-                                       NULL);
+        xmlNode *xml = pcmk__output_xml_create_parent(out, PCMK_XE_LIST);
+
+        pcmk__xe_set(xml, PCMK_XA_NAME, name);
+
     } else {
-        pcmk__output_xml_create_parent(out, name, NULL);
+        pcmk__output_xml_create_parent(out, name);
     }
 
     g_free(name);
@@ -374,7 +374,8 @@ xml_begin_list(pcmk__output_t *out, const char *singular_noun, const char *plura
 
 G_GNUC_PRINTF(3, 4)
 static void
-xml_list_item(pcmk__output_t *out, const char *name, const char *format, ...) {
+xml_list_item(pcmk__output_t *out, const char *name, const char *format, ...)
+{
     xmlNodePtr item_node = NULL;
     va_list ap;
     char *buf = NULL;
@@ -397,12 +398,14 @@ xml_list_item(pcmk__output_t *out, const char *name, const char *format, ...) {
 }
 
 static void
-xml_increment_list(pcmk__output_t *out) {
+xml_increment_list(pcmk__output_t *out)
+{
     /* This function intentially left blank */
 }
 
 static void
-xml_end_list(pcmk__output_t *out) {
+xml_end_list(pcmk__output_t *out)
+{
     private_data_t *priv = NULL;
 
     pcmk__assert((out != NULL) && (out->priv != NULL));
@@ -424,22 +427,26 @@ xml_end_list(pcmk__output_t *out) {
 }
 
 static bool
-xml_is_quiet(pcmk__output_t *out) {
+xml_is_quiet(pcmk__output_t *out)
+{
     return false;
 }
 
 static void
-xml_spacer(pcmk__output_t *out) {
+xml_spacer(pcmk__output_t *out)
+{
     /* This function intentionally left blank */
 }
 
 static void
-xml_progress(pcmk__output_t *out, bool end) {
+xml_progress(pcmk__output_t *out, bool end)
+{
     /* This function intentionally left blank */
 }
 
 pcmk__output_t *
-pcmk__mk_xml_output(char **argv) {
+pcmk__mk_xml_output(char **argv)
+{
     pcmk__output_t *retval = calloc(1, sizeof(pcmk__output_t));
 
     if (retval == NULL) {
@@ -477,26 +484,23 @@ pcmk__mk_xml_output(char **argv) {
     return retval;
 }
 
-xmlNodePtr
-pcmk__output_xml_create_parent(pcmk__output_t *out, const char *name, ...) {
-    va_list args;
+xmlNode *
+pcmk__output_xml_create_parent(pcmk__output_t *out, const char *name)
+{
     xmlNodePtr node = NULL;
 
     pcmk__assert(out != NULL);
     CRM_CHECK(pcmk__str_any_of(out->fmt_name, "xml", "html", NULL), return NULL);
 
-    node = pcmk__output_create_xml_node(out, name, NULL);
-
-    va_start(args, name);
-    pcmk__xe_set_propv(node, args);
-    va_end(args);
+    node = pcmk__output_create_xml_node(out, name);
 
     pcmk__output_xml_push_parent(out, node);
     return node;
 }
 
 void
-pcmk__output_xml_add_node_copy(pcmk__output_t *out, xmlNodePtr node) {
+pcmk__output_xml_add_node_copy(pcmk__output_t *out, xmlNodePtr node)
+{
     private_data_t *priv = NULL;
     xmlNodePtr parent = NULL;
 
@@ -514,11 +518,10 @@ pcmk__output_xml_add_node_copy(pcmk__output_t *out, xmlNodePtr node) {
     pcmk__xml_copy(parent, node);
 }
 
-xmlNodePtr
-pcmk__output_create_xml_node(pcmk__output_t *out, const char *name, ...) {
-    xmlNodePtr node = NULL;
+xmlNode *
+pcmk__output_create_xml_node(pcmk__output_t *out, const char *name)
+{
     private_data_t *priv = NULL;
-    va_list args;
 
     pcmk__assert((out != NULL) && (out->priv != NULL));
     CRM_CHECK(pcmk__str_any_of(out->fmt_name, "xml", "html", NULL), return NULL);
@@ -527,28 +530,26 @@ pcmk__output_create_xml_node(pcmk__output_t *out, const char *name, ...) {
 
     priv = out->priv;
 
-    node = pcmk__xe_create(g_queue_peek_tail(priv->parent_q), name);
-    va_start(args, name);
-    pcmk__xe_set_propv(node, args);
-    va_end(args);
-
-    return node;
+    return pcmk__xe_create(g_queue_peek_tail(priv->parent_q), name);
 }
 
 xmlNodePtr
-pcmk__output_create_xml_text_node(pcmk__output_t *out, const char *name, const char *content) {
+pcmk__output_create_xml_text_node(pcmk__output_t *out, const char *name,
+                                  const char *content)
+{
     xmlNodePtr node = NULL;
 
     pcmk__assert(out != NULL);
     CRM_CHECK(pcmk__str_any_of(out->fmt_name, "xml", "html", NULL), return NULL);
 
-    node = pcmk__output_create_xml_node(out, name, NULL);
+    node = pcmk__output_create_xml_node(out, name);
     pcmk__xe_set_content(node, "%s", content);
     return node;
 }
 
 void
-pcmk__output_xml_push_parent(pcmk__output_t *out, xmlNodePtr parent) {
+pcmk__output_xml_push_parent(pcmk__output_t *out, xmlNodePtr parent)
+{
     private_data_t *priv = NULL;
 
     pcmk__assert((out != NULL) && (out->priv != NULL) && (parent != NULL));
@@ -562,7 +563,8 @@ pcmk__output_xml_push_parent(pcmk__output_t *out, xmlNodePtr parent) {
 }
 
 void
-pcmk__output_xml_pop_parent(pcmk__output_t *out) {
+pcmk__output_xml_pop_parent(pcmk__output_t *out)
+{
     private_data_t *priv = NULL;
 
     pcmk__assert((out != NULL) && (out->priv != NULL));
@@ -578,7 +580,8 @@ pcmk__output_xml_pop_parent(pcmk__output_t *out) {
 }
 
 xmlNodePtr
-pcmk__output_xml_peek_parent(pcmk__output_t *out) {
+pcmk__output_xml_peek_parent(pcmk__output_t *out)
+{
     private_data_t *priv = NULL;
 
     pcmk__assert((out != NULL) && (out->priv != NULL));

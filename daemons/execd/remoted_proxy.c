@@ -30,10 +30,9 @@
 
 static qb_ipcs_service_t *cib_ro = NULL;
 static qb_ipcs_service_t *cib_rw = NULL;
-static qb_ipcs_service_t *cib_shm = NULL;
 
 static qb_ipcs_service_t *attrd_ipcs = NULL;
-static qb_ipcs_service_t *crmd_ipcs = NULL;
+static qb_ipcs_service_t *controld_ipcs = NULL;
 static qb_ipcs_service_t *fencer_ipcs = NULL;
 static qb_ipcs_service_t *pacemakerd_ipcs = NULL;
 
@@ -70,29 +69,27 @@ ipc_proxy_get_provider(void)
  *
  * \param[in,out] c            New connection
  * \param[in]     uid          Client user id
- * \param[in]     gid          Client group id
  * \param[in]     ipc_channel  Name of IPC server to proxy
  *
  * \return 0 on success, -errno on error
  */
 static int32_t
-ipc_proxy_accept(qb_ipcs_connection_t *c, uid_t uid, gid_t gid, const char *ipc_channel)
+ipc_proxy_accept(qb_ipcs_connection_t *c, uid_t uid, const char *ipc_channel)
 {
     pcmk__client_t *client = NULL;
     pcmk__client_t *ipc_proxy = ipc_proxy_get_provider();
     xmlNode *msg = NULL;
 
     if (ipc_proxy == NULL) {
-        pcmk__warn("Cannot proxy IPC connection from uid %d gid %d to %s "
-                   "because not connected to cluster",
-                   uid, gid, ipc_channel);
+        pcmk__warn("Cannot proxy IPC connection from uid %lld to %s because "
+                   "not connected to cluster", (long long) uid, ipc_channel);
         return -EREMOTEIO;
     }
 
     /* This new client is a local IPC client on a Pacemaker Remote controlled
      * node, needing to access cluster node IPC services.
      */
-    client = pcmk__new_client(c, uid, gid);
+    client = pcmk__new_client(c, uid);
     if (client == NULL) {
         return -ENOMEM;
     }
@@ -100,8 +97,8 @@ ipc_proxy_accept(qb_ipcs_connection_t *c, uid_t uid, gid_t gid, const char *ipc_
     /* This ipc client is bound to a single ipc provider. If the
      * provider goes away, this client is disconnected */
     client->userdata = pcmk__str_copy(ipc_proxy->id);
-    client->name = pcmk__assert_asprintf("proxy-%s-%d-%.8s", ipc_channel,
-                                         client->pid, client->id);
+    client->name = pcmk__assert_asprintf("proxy-%s-%lld-%.8s", ipc_channel,
+                                         (long long) client->pid, client->id);
 
     /* Allow remote executor to distinguish between proxied local clients and
      * actual executor API clients
@@ -116,28 +113,27 @@ ipc_proxy_accept(qb_ipcs_connection_t *c, uid_t uid, gid_t gid, const char *ipc_
     pcmk__xe_set(msg, PCMK__XA_LRMD_IPC_SESSION, client->id);
     lrmd_server_send_notify(ipc_proxy, msg);
     pcmk__xml_free(msg);
-    pcmk__debug("Accepted IPC proxy connection (session ID %s) from uid %d "
-                "gid %d on channel %s",
-                client->id, uid, gid, ipc_channel);
+    pcmk__debug("Accepted IPC proxy connection (session ID %s) from uid %lld "
+                "on channel %s", client->id, (long long) uid, ipc_channel);
     return 0;
 }
 
 static int32_t
 crmd_proxy_accept(qb_ipcs_connection_t *c, uid_t uid, gid_t gid)
 {
-    return ipc_proxy_accept(c, uid, gid, CRM_SYSTEM_CRMD);
+    return ipc_proxy_accept(c, uid, CRM_SYSTEM_CRMD);
 }
 
 static int32_t
 attrd_proxy_accept(qb_ipcs_connection_t *c, uid_t uid, gid_t gid)
 {
-    return ipc_proxy_accept(c, uid, gid, PCMK__VALUE_ATTRD);
+    return ipc_proxy_accept(c, uid, PCMK__VALUE_ATTRD);
 }
 
 static int32_t
 fencer_proxy_accept(qb_ipcs_connection_t *c, uid_t uid, gid_t gid)
 {
-    return ipc_proxy_accept(c, uid, gid, "stonith-ng");
+    return ipc_proxy_accept(c, uid, "stonith-ng");
 }
 
 static int32_t
@@ -149,13 +145,13 @@ pacemakerd_proxy_accept(qb_ipcs_connection_t *c, uid_t uid, gid_t gid)
 static int32_t
 cib_proxy_accept_rw(qb_ipcs_connection_t *c, uid_t uid, gid_t gid)
 {
-    return ipc_proxy_accept(c, uid, gid, PCMK__SERVER_BASED_RW);
+    return ipc_proxy_accept(c, uid, PCMK__SERVER_BASED_RW);
 }
 
 static int32_t
 cib_proxy_accept_ro(qb_ipcs_connection_t *c, uid_t uid, gid_t gid)
 {
-    return ipc_proxy_accept(c, uid, gid, PCMK__SERVER_BASED_RO);
+    return ipc_proxy_accept(c, uid, PCMK__SERVER_BASED_RO);
 }
 
 int
@@ -177,8 +173,7 @@ ipc_proxy_forward_client(pcmk__client_t *ipc_proxy, xmlNode *xml)
     }
 
     if (pcmk__str_eq(msg_type, LRMD_IPC_OP_SHUTDOWN_NACK, pcmk__str_casei)) {
-        handle_shutdown_nack();
-        return rc;
+        return handle_shutdown_nack();
     }
 
     ipc_client = pcmk__find_client_by_id(session);
@@ -198,7 +193,8 @@ ipc_proxy_forward_client(pcmk__client_t *ipc_proxy, xmlNode *xml)
      *
      * -----remote node----------------|---- cluster node ------
      * ipc_client <--1--> this code
-     *    <--2--> pacemaker-controld:remote_proxy_cb/remote_proxy_relay_event()
+     *    <--2--> pacemaker-controld:controld_remote_proxy_cb
+     *            /remote_proxy_relay_event()
      *    <--3--> ipc server
      *
      * This function is receiving a msg from connection 2
@@ -490,7 +486,8 @@ ipc_proxy_remove_provider(pcmk__client_t *ipc_proxy)
     ipc_providers = g_list_remove(ipc_providers, ipc_proxy);
 
     g_hash_table_iter_init(&iter, ipc_clients);
-    while (g_hash_table_iter_next(&iter, (gpointer *) & key, (gpointer *) & ipc_client)) {
+    while (g_hash_table_iter_next(&iter, (void **) &key,
+                                  (void **) &ipc_client)) {
         const char *proxy_id = ipc_client->userdata;
         if (pcmk__str_eq(proxy_id, ipc_proxy->id, pcmk__str_casei)) {
             pcmk__info("IPC proxy connection for client %s pid %d destroyed "
@@ -513,24 +510,43 @@ ipc_proxy_remove_provider(pcmk__client_t *ipc_proxy)
     g_list_free(remove_these);
 }
 
-void
+bool
 ipc_proxy_init(void)
 {
     ipc_clients = pcmk__strkey_table(NULL, NULL);
 
-    pcmk__serve_based_ipc(&cib_ro, &cib_rw, &cib_shm, &cib_proxy_callbacks_ro,
+    pcmk__serve_based_ipc(&cib_ro, &cib_rw, &cib_proxy_callbacks_ro,
                           &cib_proxy_callbacks_rw);
-    pcmk__serve_attrd_ipc(&attrd_ipcs, &attrd_proxy_callbacks);
-    pcmk__serve_fenced_ipc(&fencer_ipcs, &fencer_proxy_callbacks);
-    pcmk__serve_pacemakerd_ipc(&pacemakerd_ipcs, &pacemakerd_proxy_callbacks);
-    crmd_ipcs = pcmk__serve_controld_ipc(&crmd_proxy_callbacks);
-    if (crmd_ipcs == NULL) {
-        pcmk__err("Failed to create controller: exiting and inhibiting "
-                  "respawn");
-        pcmk__warn("Verify pacemaker and pacemaker_remote are not both "
-                   "enabled");
-        crm_exit(CRM_EX_FATAL);
+    if ((cib_ro == NULL) || (cib_rw == NULL)) {
+        execd.ec = CRM_EX_FATAL;
+        return false;
     }
+
+    pcmk__serve_attrd_ipc(&attrd_ipcs, &attrd_proxy_callbacks);
+    if (attrd_ipcs == NULL) {
+        execd.ec = CRM_EX_FATAL;
+        return false;
+    }
+
+    pcmk__serve_controld_ipc(&controld_ipcs, &crmd_proxy_callbacks);
+    if (controld_ipcs == NULL) {
+        execd.ec = CRM_EX_FATAL;
+        return false;
+    }
+
+    pcmk__serve_fenced_ipc(&fencer_ipcs, &fencer_proxy_callbacks);
+    if (fencer_ipcs == NULL) {
+        execd.ec = CRM_EX_FATAL;
+        return false;
+    }
+
+    pcmk__serve_pacemakerd_ipc(&pacemakerd_ipcs, &pacemakerd_proxy_callbacks);
+    if (pacemakerd_ipcs == NULL) {
+        execd.ec = CRM_EX_OSERR;
+        return false;
+    }
+
+    return true;
 }
 
 void
@@ -539,14 +555,10 @@ ipc_proxy_cleanup(void)
     g_clear_pointer(&ipc_providers, g_list_free);
     g_clear_pointer(&ipc_clients, g_hash_table_destroy);
 
-    pcmk__stop_based_ipc(cib_ro, cib_rw, cib_shm);
-
     g_clear_pointer(&attrd_ipcs, qb_ipcs_destroy);
+    g_clear_pointer(&cib_ro, qb_ipcs_destroy);
+    g_clear_pointer(&cib_rw, qb_ipcs_destroy);
+    g_clear_pointer(&controld_ipcs, qb_ipcs_destroy);
     g_clear_pointer(&fencer_ipcs, qb_ipcs_destroy);
     g_clear_pointer(&pacemakerd_ipcs, qb_ipcs_destroy);
-    g_clear_pointer(&crmd_ipcs, qb_ipcs_destroy);
-
-    cib_ro = NULL;
-    cib_rw = NULL;
-    cib_shm = NULL;
 }

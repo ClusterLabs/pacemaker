@@ -28,9 +28,8 @@
 
 #include "pacemaker-based.h"
 
-qb_ipcs_service_t *ipcs_ro = NULL;
-qb_ipcs_service_t *ipcs_rw = NULL;
-qb_ipcs_service_t *ipcs_shm = NULL;
+static qb_ipcs_service_t *ipcs_ro = NULL;
+static qb_ipcs_service_t *ipcs_rw = NULL;
 
 /*!
  * \internal
@@ -38,21 +37,21 @@ qb_ipcs_service_t *ipcs_shm = NULL;
  *
  * \param[in,out] c    New connection
  * \param[in]     uid  Client user id
- * \param[in]     gid  Client group id
+ * \param[in]     gid  Ignored
  *
  * \return 0 on success, \c -errno otherwise
  */
 static int32_t
 based_ipc_accept(qb_ipcs_connection_t *c, uid_t uid, gid_t gid)
 {
-    if (cib_shutdown_flag) {
+    if (based_shutting_down()) {
         pcmk__info("Ignoring new IPC client [%d] during shutdown",
                    pcmk__client_pid(c));
         return -ECONNREFUSED;
     }
 
     pcmk__trace("New client connection %p", c);
-    if (pcmk__new_client(c, uid, gid) == NULL) {
+    if (pcmk__new_client(c, uid) == NULL) {
         return -ENOMEM;
     }
     return 0;
@@ -280,18 +279,9 @@ based_ipc_destroy(qb_ipcs_connection_t *c)
 {
     pcmk__trace("Destroying client connection %p", c);
     based_ipc_closed(c);
-
-    /* Shut down if this was the last client to leave.
-     *
-     * @TODO Is it correct to do this for destroy but not for closed? Other
-     * daemons handle closed and destroyed connections in the same way.
-     */
-    if (cib_shutdown_flag) {
-        based_shutdown(0);
-    }
 }
 
-struct qb_ipcs_service_handlers ipc_ro_callbacks = {
+static struct qb_ipcs_service_handlers ipc_ro_callbacks = {
     .connection_accept = based_ipc_accept,
     .connection_created = NULL,
     .msg_process = based_ipc_dispatch_ro,
@@ -299,10 +289,51 @@ struct qb_ipcs_service_handlers ipc_ro_callbacks = {
     .connection_destroyed = based_ipc_destroy,
 };
 
-struct qb_ipcs_service_handlers ipc_rw_callbacks = {
+static struct qb_ipcs_service_handlers ipc_rw_callbacks = {
     .connection_accept = based_ipc_accept,
     .connection_created = NULL,
     .msg_process = based_ipc_dispatch_rw,
     .connection_closed = based_ipc_closed,
     .connection_destroyed = based_ipc_destroy,
 };
+
+/*!
+ * \internal
+ * \brief Set up \c based IPC communication
+ */
+void
+based_ipc_init(void)
+{
+    pcmk__serve_based_ipc(&ipcs_ro, &ipcs_rw, &ipc_ro_callbacks,
+                          &ipc_rw_callbacks);
+
+    if ((ipcs_ro == NULL) || (ipcs_rw == NULL)) {
+        crm_exit(CRM_EX_FATAL);
+    }
+}
+
+/*!
+ * \internal
+ * \brief Clean up \c based IPC communication
+ */
+void
+based_ipc_cleanup(void)
+{
+    pcmk__drop_all_clients(ipcs_ro);
+    g_clear_pointer(&ipcs_ro, qb_ipcs_destroy);
+
+    pcmk__drop_all_clients(ipcs_rw);
+    g_clear_pointer(&ipcs_rw, qb_ipcs_destroy);
+
+    /* Drop remote clients here because they're part of the IPC client table and
+     * must be dropped before \c pcmk__client_cleanup()
+     */
+    based_drop_remote_clients();
+
+    /* @TODO This is where we would call a based_unregister_handlers() to align
+     * with other daemons' IPC cleanup functions. Such a function does not yet
+     * exist; based doesn't use pcmk__request_t yet.
+     */
+
+    pcmk__client_cleanup();
+}

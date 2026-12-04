@@ -21,7 +21,8 @@
 
 #include <sys/stat.h>
 #include <sys/types.h>
-#include <glib.h>
+
+#include <glib.h>               // g_*, GHashTable, G_N_ELEMENTS
 
 #include <crm/crm.h>
 #include <crm/cib/internal.h>
@@ -89,7 +90,7 @@ register_client(const cib_t *cib)
     if (client_table == NULL) {
         client_table = pcmk__strkey_table(NULL, NULL);
     }
-    g_hash_table_insert(client_table, private->id, (gpointer) cib);
+    g_hash_table_insert(client_table, private->id, (void *) cib);
 }
 
 /*!
@@ -131,7 +132,7 @@ get_client(const char *client_id)
     if (client_table == NULL) {
         return NULL;
     }
-    return g_hash_table_lookup(client_table, (gpointer) client_id);
+    return g_hash_table_lookup(client_table, (void *) client_id);
 }
 
 static int
@@ -141,26 +142,25 @@ process_request(cib_t *cib, xmlNode *request, xmlNode **output)
     const cib__operation_t *operation = NULL;
     cib__op_fn_t op_function = NULL;
 
-    int call_id = 0;
     uint32_t call_options = cib_none;
     const char *op = pcmk__xe_get(request, PCMK__XA_CIB_OP);
-    const char *section = pcmk__xe_get(request, PCMK__XA_CIB_SECTION);
-    xmlNode *wrapper = pcmk__xe_first_child(request, PCMK__XE_CIB_CALLDATA,
-                                            NULL, NULL);
-    xmlNode *data = pcmk__xe_first_child(wrapper, NULL, NULL, NULL);
 
     bool changed = false;
     bool read_only = false;
     xmlNode *result_cib = NULL;
     xmlNode *cib_diff = NULL;
+    xmlNode *local_output = NULL;
 
     file_opaque_t *private = cib->variant_opaque;
 
-    // We error checked these in callers
-    cib__get_operation(op, &operation);
+    if (output != NULL) {
+        *output = NULL;
+    }
+
+    // We error checked these in callers, but make Coverity happy
+    pcmk__assert(cib__get_operation(op, &operation) == pcmk_rc_ok);
     op_function = get_op_function(operation);
 
-    pcmk__xe_get_int(request, PCMK__XA_CIB_CALLID, &call_id);
     rc = pcmk__xe_get_flags(request, PCMK__XA_CIB_CALLOPT, &call_options,
                             cib_none);
     if (rc != pcmk_rc_ok) {
@@ -169,19 +169,13 @@ process_request(cib_t *cib, xmlNode *request, xmlNode **output)
 
     read_only = !pcmk__is_set(operation->flags, cib__op_attr_modifies);
 
-    // Mirror the logic in prepare_input() in the CIB manager
-    if ((section != NULL) && pcmk__xe_is(data, PCMK_XE_CIB)) {
-
-        data = pcmk_find_cib_element(data, section);
-    }
-
     if (read_only) {
-        rc = cib__perform_query(op, call_options, op_function, section, request,
-                                data, &private->cib_xml, output);
+        rc = cib__perform_op_ro(op_function, request, &private->cib_xml,
+                                &local_output);
     } else {
-        rc = cib_perform_op(cib_file, op, call_options, op_function, section,
-                            request, data, true, &changed, &private->cib_xml,
-                            &result_cib, &cib_diff, output);
+        result_cib = private->cib_xml;
+        rc = cib__perform_op_rw(cib_file, op_function, request, &changed,
+                                &result_cib, &cib_diff, &local_output);
     }
 
     if (pcmk__is_set(call_options, cib_transaction)) {
@@ -193,7 +187,7 @@ process_request(cib_t *cib, xmlNode *request, xmlNode **output)
 
     if (rc == pcmk_rc_schema_validation) {
         // Show validation errors to stderr
-        pcmk__validate_xml(result_cib, NULL, NULL, NULL);
+        pcmk__validate_xml(result_cib, NULL, NULL);
 
     } else if ((rc == pcmk_rc_ok) && !read_only) {
         if (result_cib != private->cib_xml) {
@@ -203,8 +197,26 @@ process_request(cib_t *cib, xmlNode *request, xmlNode **output)
         set_file_flags(private, file_flag_dirty);
     }
 
+    if (local_output == NULL) {
+        goto done;
+    }
+
+    if ((output != NULL) && (local_output->doc != private->cib_xml->doc)) {
+        *output = local_output;
+        goto done;
+    }
+
+    if (output != NULL) {
+        *output = pcmk__xml_copy(NULL, local_output);
+        goto done;
+    }
+
+    if (local_output->doc != private->cib_xml->doc) {
+        pcmk__xml_free(local_output);
+    }
+
 done:
-    if ((result_cib != private->cib_xml) && (result_cib != *output)) {
+    if (result_cib != private->cib_xml) {
         pcmk__xml_free(result_cib);
     }
     pcmk__xml_free(cib_diff);
@@ -237,6 +249,8 @@ process_transaction_requests(cib_t *cib, xmlNode *transaction)
         const char *op = pcmk__xe_get(request, PCMK__XA_CIB_OP);
 
         int rc = process_request(cib, request, &output);
+
+        pcmk__xml_free(output);
 
         if (rc != pcmk_rc_ok) {
             pcmk__err("Aborting transaction for CIB file client (%s) on file "
@@ -276,18 +290,14 @@ commit_transaction(cib_t *cib, xmlNode *transaction, xmlNode **result_cib)
     file_opaque_t *private = cib->variant_opaque;
     xmlNode *saved_cib = private->cib_xml;
 
+    /* *result_cib should be a copy of private->cib_xml (created by
+     * cib__perform_op_rw())
+     */
+    pcmk__assert((result_cib != NULL) && (*result_cib != NULL)
+                 && (*result_cib != private->cib_xml));
+
     CRM_CHECK(pcmk__xe_is(transaction, PCMK__XE_CIB_TRANSACTION),
               return pcmk_rc_no_transaction);
-
-    /* *result_cib should be a copy of private->cib_xml (created by
-     * cib_perform_op()). If not, make a copy now. Change tracking isn't
-     * strictly required here because:
-     * * Each request in the transaction will have changes tracked and ACLs
-     *   checked if appropriate.
-     * * cib_perform_op() will infer changes for the commit request at the end.
-     */
-    CRM_CHECK((*result_cib != NULL) && (*result_cib != private->cib_xml),
-              *result_cib = pcmk__xml_copy(NULL, private->cib_xml));
 
     pcmk__trace("Committing transaction for CIB file client (%s) on file '%s' "
                 "to working CIB",
@@ -317,11 +327,10 @@ commit_transaction(cib_t *cib, xmlNode *transaction, xmlNode **result_cib)
 }
 
 static int
-process_commit_transact(const char *op, int options, const char *section,
-                        xmlNode *req, xmlNode *input, xmlNode **cib_xml,
-                        xmlNode **answer)
+process_commit_transact(xmlNode *req, xmlNode **cib_xml, xmlNode **answer)
 {
     int rc = pcmk_rc_ok;
+    xmlNode *input = cib__get_calldata(req);
     const char *client_id = pcmk__xe_get(req, PCMK__XA_CIB_CLIENTID);
     cib_t *cib = NULL;
 
@@ -369,7 +378,7 @@ get_op_function(const cib__operation_t *operation)
 
     pcmk__assert(type >= 0);
 
-    if (type >= PCMK__NELEM(op_functions)) {
+    if (type >= G_N_ELEMENTS(op_functions)) {
         return NULL;
     }
     return op_functions[type];
@@ -415,43 +424,39 @@ file_perform_op_delegate(cib_t *cib, const char *op, const char *host,
 {
     int rc = pcmk_ok;
     xmlNode *request = NULL;
-    xmlNode *output = NULL;
     file_opaque_t *private = cib->variant_opaque;
 
     const cib__operation_t *operation = NULL;
 
-    pcmk__info("Handling %s operation for %s as %s",
-               pcmk__s(op, "invalid"), pcmk__s(section, "entire CIB"),
+    pcmk__info("Handling %s operation for %s as %s", pcmk__s(op, "invalid"),
+               pcmk__s(section, "entire CIB"),
                pcmk__s(user_name, "default user"));
 
-    if (output_data != NULL) {
-        *output_data = NULL;
-    }
-
     if (cib->state == cib_disconnected) {
-        return -ENOTCONN;
+        rc = ENOTCONN;
+        goto done;
     }
 
     rc = cib__get_operation(op, &operation);
-    rc = pcmk_rc2legacy(rc);
-    if (rc != pcmk_ok) {
+    if (rc != pcmk_rc_ok) {
         // @COMPAT: At compatibility break, use rc directly
-        return -EPROTONOSUPPORT;
+        rc = EPROTONOSUPPORT;
+        goto done;
     }
 
     if (get_op_function(operation) == NULL) {
         // @COMPAT: At compatibility break, use EOPNOTSUPP
         pcmk__err("Operation %s is not supported by CIB file clients", op);
-        return -EPROTONOSUPPORT;
+        rc = EPROTONOSUPPORT;
+        goto done;
     }
 
     cib__set_call_options(call_options, "file operation", cib_no_mtime);
 
     rc = cib__create_op(cib, op, host, section, data, call_options, user_name,
                         NULL, &request);
-    rc = pcmk_rc2legacy(rc);
-    if (rc != pcmk_ok) {
-        return rc;
+    if (rc != pcmk_rc_ok) {
+        goto done;
     }
 
     pcmk__xe_set(request, PCMK__XA_ACL_TARGET, user_name);
@@ -459,30 +464,14 @@ file_perform_op_delegate(cib_t *cib, const char *op, const char *host,
 
     if (pcmk__is_set(call_options, cib_transaction)) {
         rc = cib__extend_transaction(cib, request);
-        rc = pcmk_rc2legacy(rc);
         goto done;
     }
 
-    rc = process_request(cib, request, &output);
-    rc = pcmk_rc2legacy(rc);
-
-    if ((output_data != NULL) && (output != NULL)) {
-        if (output->doc == private->cib_xml->doc) {
-            *output_data = pcmk__xml_copy(NULL, output);
-        } else {
-            *output_data = output;
-        }
-    }
+    rc = process_request(cib, request, output_data);
 
 done:
-    if ((output != NULL)
-        && (output->doc != private->cib_xml->doc)
-        && ((output_data == NULL) || (output != *output_data))) {
-
-        pcmk__xml_free(output);
-    }
     pcmk__xml_free(request);
-    return rc;
+    return pcmk_rc2legacy(rc);
 }
 
 /*!
@@ -728,7 +717,7 @@ file_register_notification(cib_t *cib, const char *callback, int enabled)
 }
 
 static int
-file_set_connection_dnotify(cib_t *cib, void (*dnotify)(gpointer user_data))
+file_set_connection_dnotify(cib_t *cib, void (*dnotify)(void *user_data))
 {
     return -EPROTONOSUPPORT;
 }
@@ -765,7 +754,6 @@ cib_file_new(const char *cib_location)
 {
     cib_t *cib = NULL;
     file_opaque_t *private = NULL;
-    char *filename = NULL;
 
     if (cib_location == NULL) {
         cib_location = getenv("CIB_file");
@@ -775,25 +763,10 @@ cib_file_new(const char *cib_location)
     }
 
     cib = cib_new_variant();
-    if (cib == NULL) {
-        return NULL;
-    }
 
-    filename = strdup(cib_location);
-    if (filename == NULL) {
-        free(cib);
-        return NULL;
-    }
-
-    private = calloc(1, sizeof(file_opaque_t));
-    if (private == NULL) {
-        free(cib);
-        free(filename);
-        return NULL;
-    }
-
+    private = pcmk__assert_alloc(1, sizeof(file_opaque_t));
     private->id = pcmk__generate_uuid();
-    private->filename = filename;
+    private->filename = pcmk__str_copy(cib_location);
 
     cib->variant = cib_file;
     cib->variant_opaque = private;

@@ -1,5 +1,5 @@
 /*
- * Copyright 2021-2025 the Pacemaker project contributors
+ * Copyright 2021-2026 the Pacemaker project contributors
  *
  * The version control history for this file may have further details.
  *
@@ -70,10 +70,10 @@ create_action_name(const pcmk_action_t *action, bool verbose)
 
     if (history_id != NULL) {
         char *key = NULL;
-        guint interval_ms = 0;
+        unsigned int interval_ms = 0;
 
-        if (pcmk__guint_from_hash(action->meta, PCMK_META_INTERVAL, 0,
-                                  &interval_ms) != pcmk_rc_ok) {
+        if (pcmk__uint_from_hash(action->meta, PCMK_META_INTERVAL, 0,
+                                 &interval_ms) != pcmk_rc_ok) {
             interval_ms = 0;
         }
 
@@ -152,7 +152,7 @@ print_cluster_status(pcmk_scheduler_t *scheduler, uint32_t show_opts,
     section_opts |= pcmk_section_nodes | pcmk_section_resources;
     show_opts |= pcmk_show_inactive_rscs | pcmk_show_failed_detail;
 
-    all = g_list_prepend(all, (gpointer) "*");
+    all = g_list_prepend(all, (void *) "*");
 
     PCMK__OUTPUT_SPACER_IF(out, print_spacer);
     out->begin_list(out, NULL, NULL, "%s", title);
@@ -404,7 +404,7 @@ profile_file(const char *xml_file, unsigned int repeat,
         goto done;
     }
 
-    if (!pcmk__validate_xml(cib_object, NULL, NULL, NULL)) {
+    if (!pcmk__validate_xml(cib_object, NULL, NULL)) {
         goto done;
     }
 
@@ -498,31 +498,33 @@ static void
 set_effective_date(pcmk_scheduler_t *scheduler, bool print_original,
                    const char *use_date)
 {
+    static const uint32_t flags = pcmk__time_fmt_date|pcmk__time_fmt_time;
+
     pcmk__output_t *out = scheduler->priv->out;
     time_t original_date = 0;
 
     pcmk__assert(out != NULL);
 
-    pcmk__xe_get_time(scheduler->input, PCMK_XA_EXECUTION_DATE,
-                      &original_date);
-
     if (use_date) {
         scheduler->priv->now = crm_time_new(use_date);
         out->info(out, "Setting effective cluster time: %s", use_date);
         pcmk__time_log(LOG_NOTICE, "Pretending 'now' is", scheduler->priv->now,
-                       crm_time_log_date|crm_time_log_timeofday);
+                       flags);
+        return;
+    }
 
-    } else if (original_date != 0) {
-        scheduler->priv->now = pcmk__copy_timet(original_date);
+    if (pcmk__xe_get_time(scheduler->input, PCMK_XA_EXECUTION_DATE,
+                          &original_date) != pcmk_rc_ok) {
+        return;
+    }
 
-        if (print_original) {
-            char *when = crm_time_as_string(scheduler->priv->now,
-                                            crm_time_log_date
-                                            |crm_time_log_timeofday);
+    scheduler->priv->now = pcmk__copy_timet(original_date);
 
-            out->info(out, "Using the original execution date of: %s", when);
-            free(when);
-        }
+    if (print_original) {
+        char *when = pcmk__time_text(scheduler->priv->now, flags);
+
+        out->info(out, "Using the original execution date of: %s", when);
+        free(when);
     }
 }
 
@@ -618,8 +620,7 @@ simulate_resource_action(pcmk__graph_t *graph, pcmk__graph_action_t *action)
     // Certain actions need to be displayed but don't need history entries
     if (pcmk__strcase_any_of(operation, PCMK_ACTION_DELETE,
                              PCMK_ACTION_META_DATA, NULL)) {
-        out->message(out, "inject-rsc-action", resource, operation, node,
-                     (guint) 0);
+        out->message(out, "inject-rsc-action", resource, operation, node, 0);
         goto done; // Confirm action and update graph
     }
 

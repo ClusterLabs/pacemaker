@@ -24,6 +24,7 @@
 #include <ctype.h>
 #include <regex.h>
 
+#include <glib.h>                       // g_*, G*, MIN
 #include <libxml/tree.h>                // xmlNode
 
 #include <crm/crm.h>
@@ -88,14 +89,14 @@ static void report_timeout_period(remote_fencing_op_t * op, int op_timeout);
 static int get_op_total_timeout(const remote_fencing_op_t *op,
                                 const peer_device_info_t *chosen_peer);
 
-static gint
-sort_strings(gconstpointer a, gconstpointer b)
+static int
+sort_strings(const void *a, const void *b)
 {
     return strcmp(a, b);
 }
 
 static void
-free_remote_query(gpointer data)
+free_remote_query(void *data)
 {
     if (data != NULL) {
         peer_device_info_t *peer = data;
@@ -128,7 +129,7 @@ struct peer_count_data {
  * \param[in,out] user_data  Peer count data
  */
 static void
-count_peer_device(gpointer key, gpointer value, gpointer user_data)
+count_peer_device(void *key, void *value, void *user_data)
 {
     device_properties_t *props = (device_properties_t*)value;
     struct peer_count_data *data = user_data;
@@ -244,7 +245,7 @@ clear_remote_op_timers(remote_fencing_op_t * op)
 }
 
 static void
-free_remote_op(gpointer data)
+free_remote_op(void *data)
 {
     remote_fencing_op_t *op = data;
 
@@ -641,7 +642,7 @@ finalize_op(remote_fencing_op_t *op, xmlNode *data, bool dup)
  * \return G_SOURCE_REMOVE (which tells glib not to restart timer)
  */
 static gboolean
-remote_op_watchdog_done(gpointer userdata)
+remote_op_watchdog_done(void *userdata)
 {
     remote_fencing_op_t *op = userdata;
 
@@ -657,7 +658,7 @@ remote_op_watchdog_done(gpointer userdata)
 }
 
 static gboolean
-remote_op_timeout_one(gpointer userdata)
+remote_op_timeout_one(void *userdata)
 {
     remote_fencing_op_t *op = userdata;
 
@@ -719,7 +720,7 @@ finalize_timed_out_op(remote_fencing_op_t *op, const char *reason)
  * \return G_SOURCE_REMOVE (which tells glib not to restart timer)
  */
 static gboolean
-remote_op_timeout(gpointer userdata)
+remote_op_timeout(void *userdata)
 {
     remote_fencing_op_t *op = userdata;
 
@@ -739,7 +740,7 @@ remote_op_timeout(gpointer userdata)
 }
 
 static gboolean
-remote_op_query_timeout(gpointer data)
+remote_op_query_timeout(void *data)
 {
     remote_fencing_op_t *op = data;
 
@@ -914,7 +915,7 @@ find_topology_for_host(const char *host)
     }
 
     g_hash_table_iter_init(&tIter, topology);
-    while (g_hash_table_iter_next(&tIter, NULL, (gpointer *) & tp)) {
+    while (g_hash_table_iter_next(&tIter, NULL, (void **) &tp)) {
         if (topology_matches(tp, host)) {
             pcmk__trace("Found %s for %s in %u entries", tp->target, host,
                         g_hash_table_size(topology));
@@ -1179,10 +1180,10 @@ create_remote_stonith_op(const char *client, xmlNode *request, gboolean peer)
 
     op = pcmk__assert_alloc(1, sizeof(remote_fencing_op_t));
 
-    pcmk__xe_get_int(request, PCMK__XA_ST_TIMEOUT, &(op->base_timeout));
+    pcmk__xe_get_int(request, PCMK__XA_ST_TIMEOUT, &op->base_timeout);
 
     // Value -1 means disable any static/random fencing delays
-    pcmk__xe_get_int(request, PCMK__XA_ST_DELAY, &(op->client_delay));
+    pcmk__xe_get_int(request, PCMK__XA_ST_DELAY, &op->client_delay);
 
     if (peer) {
         op->id = pcmk__xe_get_copy(dev, PCMK__XA_ST_REMOTE_OP);
@@ -1230,14 +1231,14 @@ create_remote_stonith_op(const char *client, xmlNode *request, gboolean peer)
     // @TODO Figure out how to avoid copying XML here
     op->request = pcmk__xml_copy(NULL, request);
 
-    rc = pcmk__xe_get_flags(request, PCMK__XA_ST_CALLOPT, &(op->call_options),
+    rc = pcmk__xe_get_flags(request, PCMK__XA_ST_CALLOPT, &op->call_options,
                             0U);
     if (rc != pcmk_rc_ok) {
         pcmk__warn("Couldn't parse options from request %s: %s", op->id,
                    pcmk_rc_str(rc));
     }
 
-    pcmk__xe_get_int(request, PCMK__XA_ST_CALLID, &(op->client_callid));
+    pcmk__xe_get_int(request, PCMK__XA_ST_CALLID, &op->client_callid);
 
     pcmk__trace("%s new fencing op %s ('%s' targeting %s for client %s, base "
                 "timeout %ds, %u %s expected)",
@@ -1259,7 +1260,7 @@ create_remote_stonith_op(const char *client, xmlNode *request, gboolean peer)
         stonith__clear_call_options(op->call_options, op->id, st_opt_cs_nodeid);
 
         if ((node != NULL) && (node->name != NULL)) {
-            pcmk__str_update(&(op->target), node->name);
+            pcmk__str_update(&op->target, node->name);
 
         } else {
             pcmk__warn("Could not expand nodeid '%s' into a host name",
@@ -1459,7 +1460,9 @@ stonith_choose_peer(remote_fencing_op_t * op)
             return peer;
         }
 
-        if(op->query_timer != 0 && op->replies < QB_MIN(op->replies_expected, active)) {
+        if ((op->query_timer != 0)
+            && (op->replies < MIN(op->replies_expected, active))) {
+
             pcmk__trace("Waiting before looking for unverified devices to "
                         "fence %s",
                         op->target);
@@ -1506,36 +1509,44 @@ stonith_choose_peer(remote_fencing_op_t * op)
 }
 
 static int
-valid_fencing_timeout(int specified_timeout, bool action_specific,
+valid_fencing_timeout(int specified_timeout_sec, bool action_specific,
                       const remote_fencing_op_t *op, const char *device)
 {
-    int timeout = specified_timeout;
+    int timeout_sec = specified_timeout_sec;
+    unsigned int watchdog_timeout_ms = 0;
+    unsigned int watchdog_timeout_sec = 0;
+    char *desc = NULL;
 
     if (!is_watchdog_fencing(op, device)) {
-        return timeout;
+        goto done;
     }
 
-    timeout = (int) QB_MIN(QB_MAX(specified_timeout,
-                                  pcmk__timeout_ms2s(fencing_watchdog_timeout_ms)),
-                           INT_MAX);
+    // pcmk__parse_fencing_watchdog_timeout() ensured >= 0 already
+    watchdog_timeout_ms = MIN(fencing_watchdog_timeout_ms, UINT_MAX);
 
-    if (timeout > specified_timeout) {
-        if (action_specific) {
-            pcmk__warn("pcmk_%s_timeout %ds for %s is too short (must be >= "
-                       PCMK_OPT_FENCING_WATCHDOG_TIMEOUT " %ds), using %ds "
-                       "instead",
-                       op->action, specified_timeout,
-                       pcmk__s(device, "watchdog"), timeout, timeout);
-
-        } else {
-            pcmk__warn("Fencing timeout %ds is too short (must be >= "
-                       PCMK_OPT_FENCING_WATCHDOG_TIMEOUT " %ds), using %ds "
-                       "instead",
-                       specified_timeout, timeout, timeout);
-        }
+    // watchdog_timeout_sec is the minimum valid fencing timeout
+    watchdog_timeout_sec = pcmk__timeout_ms2s(watchdog_timeout_ms);
+    if (timeout_sec >= watchdog_timeout_sec) {
+        goto done;
     }
 
-    return timeout;
+    timeout_sec = watchdog_timeout_sec;
+
+    if (action_specific) {
+        desc = pcmk__assert_asprintf("pcmk_%s_timeout %ds for %s", op->action,
+                                     specified_timeout_sec, device);
+
+    } else {
+        desc = pcmk__assert_asprintf("Fencing timeout %ds",
+                                     specified_timeout_sec);
+    }
+
+    pcmk__warn("%s is too short (must be >= " PCMK_OPT_FENCING_WATCHDOG_TIMEOUT
+               " %ds), using %ds instead", desc, timeout_sec, timeout_sec);
+
+done:
+    free(desc);
+    return timeout_sec;
 }
 
 static int
@@ -1585,7 +1596,7 @@ struct timeout_data {
  * \param[in,out] user_data  Timeout data
  */
 static void
-add_device_timeout(gpointer key, gpointer value, gpointer user_data)
+add_device_timeout(void *key, void *value, void *user_data)
 {
     const char *device_id = key;
     device_properties_t *props = value;
@@ -1711,7 +1722,7 @@ get_op_total_timeout(const remote_fencing_op_t *op,
     if (op->client_delay > 0) {
         total_timeout += op->client_delay;
     }
-    return (int) QB_MIN(total_timeout, INT_MAX);
+    return (int) MIN(total_timeout, INT_MAX);
 }
 
 static void
@@ -1835,7 +1846,7 @@ static gboolean
 check_watchdog_fencing_and_wait(remote_fencing_op_t * op)
 {
     if (node_does_watchdog_fencing(op->target)) {
-        guint timeout_ms = QB_MIN(fencing_watchdog_timeout_ms, UINT_MAX);
+        unsigned int timeout_ms = MIN(fencing_watchdog_timeout_ms, UINT_MAX);
 
         pcmk__notice("Waiting %s for %s to self-fence (%s) for client %s "
                      QB_XS " id=%.8s",
@@ -2109,8 +2120,8 @@ request_peer_fencing(remote_fencing_op_t *op, peer_device_info_t *peer)
  *         comes before the second, 0 if they are equal, or a positive integer
  *         if the first value comes after the second."
  */
-static gint
-sort_peers(gconstpointer a, gconstpointer b)
+static int
+sort_peers(const void *a, const void *b)
 {
     const peer_device_info_t *peer_a = a;
     const peer_device_info_t *peer_b = b;
@@ -2259,7 +2270,7 @@ add_device_properties(const xmlNode *xml, remote_fencing_op_t *op,
 
     // Nodes <2.1.5 won't set this, so assume unfencing in that case
     rc = pcmk__xe_get_flags(xml, PCMK__XA_ST_DEVICE_SUPPORT_FLAGS,
-                            &(props->device_support_flags),
+                            &props->device_support_flags,
                             fenced_df_supports_on);
     if (rc != pcmk_rc_ok) {
         pcmk__warn("Couldn't determine device support for %s "

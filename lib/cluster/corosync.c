@@ -9,29 +9,33 @@
 
 #include <crm_internal.h>
 
-#include <arpa/inet.h>
-#include <inttypes.h>                   // PRIu64, etc.
-#include <netdb.h>
-#include <netinet/in.h>
+#include <errno.h>                  // ENXIO, EINVAL
+#include <inttypes.h>               // PRIu32, PRIu64, PRIx32
 #include <stdbool.h>
-#include <stdint.h>                     // uint32_t, etc.
-#include <sys/socket.h>
-#include <sys/utsname.h>
+#include <stddef.h>                 // NULL
+#include <stdint.h>                 // uint32_t, uint64_t
+#include <stdio.h>                  // sscanf
+#include <stdlib.h>                 // free
+#include <string.h>                 // strerror, strchr
+#include <sys/types.h>              // gid_t, pid_t, uid_t
+#include <unistd.h>                 // sleep
 
-#include <bzlib.h>
-#include <corosync/cfg.h>
-#include <corosync/cmap.h>
-#include <corosync/corodefs.h>
-#include <corosync/corotypes.h>
-#include <corosync/hdb.h>
-#include <corosync/quorum.h>
-#include <qb/qbipcc.h>
-#include <qb/qbutil.h>
+#include <corosync/cmap.h>          // cmap_*
+#include <corosync/corotypes.h>     // cs_*, CS_*
+#include <corosync/quorum.h>        // quorum_*
+#include <glib.h>                   // gboolean, g_*, G_PRIORITY_HIGH
+#include <libxml/tree.h>            // xmlNode
+#include <qb/qblog.h>               // QB_XS
 
-#include <crm/cluster/internal.h>
-#include <crm/common/ipc.h>
-#include <crm/common/mainloop.h>
-#include <crm/common/xml.h>
+#include <crm/cluster.h>            // pcmk_cluster_*, etc.
+#include <crm/cluster/internal.h>   // pcmk__cluster_private_t members
+#include <crm/common/internal.h>    // pcmk__corosync2rc, pcmk__err, etc.
+#include <crm/common/ipc.h>         // crm_ipc_is_authentic_process
+#include <crm/common/logging.h>     // CRM_LOG_ASSERT
+#include <crm/common/mainloop.h>    // mainloop_*
+#include <crm/common/options.h>     // PCMK_VALUE_MEMBER
+#include <crm/common/results.h>     // CRM_EX_FATAL, crm_exit, pcmk_rc_*, etc.
+#include <crm/common/xml.h>         // PCMK_XA_*, PCMK_XE_*
 
 #include "crmcluster_private.h"
 
@@ -108,10 +112,6 @@ pcmk__corosync_name(uint64_t /*cmap_handle_t */ cmap_handle, uint32_t nodeid)
     char *name = NULL;
     cmap_handle_t local_handle = 0;
     int fd = -1;
-    uid_t found_uid = 0;
-    gid_t found_gid = 0;
-    pid_t found_pid = 0;
-    int rv;
 
     if (nodeid == 0) {
         nodeid = pcmk__cpg_local_nodeid(0);
@@ -140,6 +140,11 @@ pcmk__corosync_name(uint64_t /*cmap_handle_t */ cmap_handle, uint32_t nodeid)
     }
 
     if (cmap_handle == 0) {
+        pid_t found_pid = 0;
+        uid_t found_uid = 0;
+        gid_t found_gid = 0;
+        int rv = 0;
+
         cmap_handle = local_handle;
 
         rc = cmap_fd_get(cmap_handle, &fd);
@@ -150,16 +155,20 @@ pcmk__corosync_name(uint64_t /*cmap_handle_t */ cmap_handle, uint32_t nodeid)
         }
 
         /* CMAP provider run as root (in given user namespace, anyway)? */
-        if (!(rv = crm_ipc_is_authentic_process(fd, (uid_t) 0,(gid_t) 0, &found_pid,
-                                                &found_uid, &found_gid))) {
+        rv = crm_ipc_is_authentic_process(fd, 0, 0, &found_pid, &found_uid,
+                                          &found_gid);
+
+        if (rv == 0) {
             pcmk__err("CMAP provider is not authentic: process %lld "
                       "(uid: %lld, gid: %lld)",
                       (long long) PCMK__SPECIAL_PID_AS_0(found_pid),
                       (long long) found_uid, (long long) found_gid);
             goto bail;
-        } else if (rv < 0) {
+        }
+
+        if (rv < 0) {
             pcmk__err("Could not verify authenticity of CMAP provider: %s (%d)",
-                      strerror(-rv), -rv);
+                      pcmk_strerror(rv), rv);
             goto bail;
         }
     }
@@ -241,7 +250,7 @@ pcmk__corosync_disconnect(pcmk_cluster_t *cluster)
  * \return 0 on success, -1 on error (per mainloop_io_t interface)
  */
 static int
-quorum_dispatch_cb(gpointer user_data)
+quorum_dispatch_cb(void *user_data)
 {
     int rc = quorum_dispatch(pcmk_quorum_handle, CS_DISPATCH_ALL);
 
@@ -306,7 +315,7 @@ quorum_notification_cb(quorum_handle_t handle, uint32_t quorate,
     /* Reset membership_id for all cached nodes so we can tell which ones aren't
      * in the view list */
     g_hash_table_iter_init(&iter, pcmk__peer_cache);
-    while (g_hash_table_iter_next(&iter, NULL, (gpointer *) &node)) {
+    while (g_hash_table_iter_next(&iter, NULL, (void **) &node)) {
         node->membership_id = 0;
     }
 
@@ -349,7 +358,7 @@ quorum_notification_cb(quorum_handle_t handle, uint32_t quorate,
 void
 pcmk__corosync_quorum_connect(gboolean (*dispatch)(unsigned long long,
                                                    gboolean),
-                              void (*destroy)(gpointer))
+                              void (*destroy)(void *))
 {
     cs_error_t rc;
     int fd = 0;
@@ -405,17 +414,21 @@ pcmk__corosync_quorum_connect(gboolean (*dispatch)(unsigned long long,
     }
 
     /* Quorum provider run as root (in given user namespace, anyway)? */
-    if (!(rv = crm_ipc_is_authentic_process(fd, (uid_t) 0,(gid_t) 0, &found_pid,
-                                            &found_uid, &found_gid))) {
+    rv = crm_ipc_is_authentic_process(fd, 0, 0, &found_pid, &found_uid,
+                                      &found_gid);
+
+    if (rv == 0) {
         pcmk__err("Quorum provider is not authentic: process %lld "
                   "(uid: %lld, gid: %lld)",
                   (long long) PCMK__SPECIAL_PID_AS_0(found_pid),
                   (long long) found_uid, (long long) found_gid);
         rc = CS_ERR_ACCESS;
         goto bail;
-    } else if (rv < 0) {
+    }
+
+    if (rv < 0) {
         pcmk__err("Could not verify authenticity of Quorum provider: %s (%d)",
-                  strerror(-rv), -rv);
+                  pcmk_strerror(rv), rv);
         rc = CS_ERR_ACCESS;
         goto bail;
     }
@@ -465,8 +478,6 @@ pcmk__corosync_connect(pcmk_cluster_t *cluster)
     const char *cluster_layer_s = pcmk_cluster_layer_text(cluster_layer);
     pcmk__node_status_t *local_node = NULL;
     int rc = pcmk_rc_ok;
-
-    pcmk__cluster_init_node_caches();
 
     if (cluster_layer != pcmk_cluster_layer_corosync) {
         pcmk__err("Invalid cluster layer: %s " QB_XS " cluster_layer=%d",
@@ -602,16 +613,20 @@ pcmk__corosync_add_nodes(xmlNode *xml_parent)
     }
 
     /* CMAP provider run as root (in given user namespace, anyway)? */
-    if (!(rv = crm_ipc_is_authentic_process(fd, (uid_t) 0,(gid_t) 0, &found_pid,
-                                            &found_uid, &found_gid))) {
+    rv = crm_ipc_is_authentic_process(fd, 0, 0, &found_pid, &found_uid,
+                                      &found_gid);
+
+    if (rv == 0) {
         pcmk__err("CMAP provider is not authentic: process %lld "
                   "(uid: %lld, gid: %lld)",
                   (long long) PCMK__SPECIAL_PID_AS_0(found_pid),
                   (long long) found_uid, (long long) found_gid);
         goto bail;
-    } else if (rv < 0) {
+    }
+
+    if (rv < 0) {
         pcmk__err("Could not verify authenticity of CMAP provider: %s (%d)",
-                  strerror(-rv), -rv);
+                  pcmk_strerror(rv), rv);
         goto bail;
     }
 
@@ -636,7 +651,7 @@ pcmk__corosync_add_nodes(xmlNode *xml_parent)
             pcmk__node_status_t *node = NULL;
 
             g_hash_table_iter_init(&iter, pcmk__peer_cache);
-            while (g_hash_table_iter_next(&iter, NULL, (gpointer *) &node)) {
+            while (g_hash_table_iter_next(&iter, NULL, (void **) &node)) {
                 if ((node != NULL)
                     && (node->cluster_layer_id > 0)
                     && (node->cluster_layer_id != nodeid)
@@ -706,16 +721,20 @@ pcmk__corosync_cluster_name(void)
     }
 
     /* CMAP provider run as root (in given user namespace, anyway)? */
-    if (!(rv = crm_ipc_is_authentic_process(fd, (uid_t) 0,(gid_t) 0, &found_pid,
-                                            &found_uid, &found_gid))) {
+    rv = crm_ipc_is_authentic_process(fd, 0, 0, &found_pid, &found_uid,
+                                      &found_gid);
+
+    if (rv == 0) {
         pcmk__err("CMAP provider is not authentic: process %lld "
                   "(uid: %lld, gid: %lld)",
                   (long long) PCMK__SPECIAL_PID_AS_0(found_pid),
                   (long long) found_uid, (long long) found_gid);
         goto bail;
-    } else if (rv < 0) {
+    }
+
+    if (rv < 0) {
         pcmk__err("Could not verify authenticity of CMAP provider: %s (%d)",
-                  strerror(-rv), -rv);
+                  pcmk_strerror(rv), rv);
         goto bail;
     }
 
@@ -787,8 +806,9 @@ pcmk__corosync_has_nodelist(void)
     }
 
     // Check whether CMAP connection is authentic (i.e. provided by root)
-    rc = crm_ipc_is_authentic_process(fd, (uid_t) 0, (gid_t) 0,
-                                      &found_pid, &found_uid, &found_gid);
+    rc = crm_ipc_is_authentic_process(fd, 0, 0, &found_pid, &found_uid,
+                                      &found_gid);
+
     if (rc == 0) {
         pcmk__warn("Assuming Corosync does not have node list: CMAP provider "
                    "is inauthentic "
@@ -796,7 +816,9 @@ pcmk__corosync_has_nodelist(void)
                    (long long) PCMK__SPECIAL_PID_AS_0(found_pid),
                    (long long) found_uid, (long long) found_gid);
         goto bail;
-    } else if (rc < 0) {
+    }
+
+    if (rc < 0) {
         pcmk__warn("Assuming Corosync does not have node list: Could not "
                    "verify CMAP authenticity (%s) " QB_XS " rc=%d",
                    pcmk_strerror(rc), rc);

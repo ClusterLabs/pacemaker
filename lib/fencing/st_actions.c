@@ -65,10 +65,9 @@ static void log_action(stonith_action_t *action, pid_t pid);
 static void
 set_result_from_svc_action(stonith_action_t *action, svc_action_t *svc_action)
 {
-    services__copy_result(svc_action, &(action->result));
-    pcmk__set_result_output(&(action->result),
-                            services__grab_stdout(svc_action),
-                            services__grab_stderr(svc_action));
+    services__copy_result(svc_action, &action->result);
+    action->result.action_stdout = pcmk__str_copy(svc_action->stdout_data);
+    action->result.action_stderr = pcmk__str_copy(svc_action->stderr_data);
 }
 
 static void
@@ -88,7 +87,7 @@ log_action(stonith_action_t *action, pid_t pid)
 }
 
 static void
-append_config_arg(gpointer key, gpointer value, gpointer user_data)
+append_config_arg(void *key, void *value, void *user_data)
 {
     /* Filter out parameters handled directly by Pacemaker.
      *
@@ -212,7 +211,7 @@ stonith__destroy_action(stonith_action_t *action)
         free(action->action);
         g_clear_pointer(&action->args, g_hash_table_destroy);
         g_clear_pointer(&action->svc_action, services_action_free);
-        pcmk__reset_result(&(action->result));
+        pcmk__reset_result(&action->result);
         free(action);
     }
 }
@@ -228,7 +227,7 @@ stonith__destroy_action(stonith_action_t *action)
 pcmk__action_result_t *
 stonith__action_result(stonith_action_t *action)
 {
-    return (action == NULL)? NULL : &(action->result);
+    return (action == NULL)? NULL : &action->result;
 }
 
 #define FAILURE_MAX_RETRIES 2
@@ -265,7 +264,7 @@ stonith__action_create(const char *agent, const char *action_name,
     action->timeout = action->remaining_timeout = timeout_sec;
     action->max_retries = FAILURE_MAX_RETRIES;
 
-    pcmk__set_result(&(action->result), PCMK_OCF_UNKNOWN, PCMK_EXEC_UNKNOWN,
+    pcmk__set_result(&action->result, PCMK_OCF_UNKNOWN, PCMK_EXEC_UNKNOWN,
                      "Initialization bug in fencing library");
 
     if (device_args) {
@@ -484,12 +483,10 @@ stonith__xe_get_result(const xmlNode *xml, pcmk__action_result_t *result)
     int exit_status = CRM_EX_OK;
     int execution_status = PCMK_EXEC_DONE;
     const char *exit_reason = NULL;
-    char *action_stdout = NULL;
 
     CRM_CHECK((xml != NULL) && (result != NULL), return);
 
     exit_reason = pcmk__xe_get(xml, PCMK_XA_EXIT_REASON);
-    action_stdout = pcmk__xe_get_copy(xml, PCMK__XA_ST_OUTPUT);
 
     // A result must include an exit status and execution status
     if ((pcmk__xe_get_int(xml, PCMK__XA_RC_CODE, &exit_status) != pcmk_rc_ok)
@@ -515,7 +512,7 @@ stonith__xe_get_result(const xmlNode *xml, pcmk__action_result_t *result)
         }
     }
     pcmk__set_result(result, exit_status, execution_status, exit_reason);
-    pcmk__set_result_output(result, action_stdout, NULL);
+    result->action_stdout = pcmk__xe_get_copy(xml, PCMK__XA_ST_OUTPUT);
 }
 
 static void
@@ -527,17 +524,15 @@ stonith_action_async_done(svc_action_t *svc_action)
     svc_action->params = NULL;
     log_action(action, action->pid);
 
-    if (!pcmk__result_ok(&(action->result))
-        && update_remaining_timeout(action)) {
+    if (!pcmk__result_ok(&action->result)
+        && update_remaining_timeout(action)
+        && (internal_stonith_action_execute(action) == pcmk_ok)) {
 
-        int rc = internal_stonith_action_execute(action);
-        if (rc == pcmk_ok) {
-            return;
-        }
+        return;
     }
 
     if (action->done_cb) {
-        action->done_cb(action->pid, &(action->result), action->userdata);
+        action->done_cb(action->pid, &action->result, action->userdata);
     }
 
     action->svc_action = NULL; // don't remove our caller
@@ -556,7 +551,7 @@ stonith_action_async_forked(svc_action_t *svc_action)
         (action->fork_cb) (svc_action->pid, action->userdata);
     }
 
-    pcmk__set_result(&(action->result), PCMK_OCF_UNKNOWN, PCMK_EXEC_PENDING,
+    pcmk__set_result(&action->result, PCMK_OCF_UNKNOWN, PCMK_EXEC_PENDING,
                      NULL);
 
     pcmk__trace("Child process %d performing action '%s' successfully forked",
@@ -616,7 +611,7 @@ internal_stonith_action_execute(stonith_action_t * action)
 
     if ((action->action == NULL) || (action->args == NULL)
         || (action->agent == NULL)) {
-        pcmk__set_result(&(action->result), PCMK_OCF_UNKNOWN_ERROR,
+        pcmk__set_result(&action->result, PCMK_OCF_UNKNOWN_ERROR,
                          PCMK_EXEC_ERROR_FATAL, "Bug in fencing library");
         return -EINVAL;
     }
@@ -641,7 +636,7 @@ internal_stonith_action_execute(stonith_action_t * action)
 
     /* keep retries from executing out of control and free previous results */
     if (is_retry) {
-        pcmk__reset_result(&(action->result));
+        pcmk__reset_result(&action->result);
         // @TODO This should be nonblocking via timer if mainloop is used
         sleep(1);
     }

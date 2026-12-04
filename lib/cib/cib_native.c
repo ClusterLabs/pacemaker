@@ -30,7 +30,7 @@
 typedef struct {
     char *token;
     crm_ipc_t *ipc;
-    void (*dnotify_fn) (gpointer user_data);
+    void (*dnotify_fn)(void *user_data);
     mainloop_io_t *source;
 } cib_native_opaque_t;
 
@@ -126,9 +126,7 @@ cib_native_perform_op_delegate(cib_t *cib, const char *op, const char *host,
     rc = pcmk_ok;
     pcmk__xe_get_int(op_reply, PCMK__XA_CIB_CALLID, &reply_id);
     if (reply_id == cib->call_id) {
-        xmlNode *wrapper = pcmk__xe_first_child(op_reply, PCMK__XE_CIB_CALLDATA,
-                                                NULL, NULL);
-        xmlNode *tmp = pcmk__xe_first_child(wrapper, NULL, NULL, NULL);
+        xmlNode *tmp = cib__get_calldata(op_reply);
 
         pcmk__trace("Synchronous reply %d received", reply_id);
         if (pcmk__xe_get_int(op_reply, PCMK__XA_CIB_RC, &rc) != pcmk_rc_ok) {
@@ -193,8 +191,7 @@ cib_native_perform_op_delegate(cib_t *cib, const char *op, const char *host,
 }
 
 static int
-cib_native_dispatch_internal(const char *buffer, ssize_t length,
-                             gpointer userdata)
+cib_native_dispatch_internal(const char *buffer, ssize_t length, void *userdata)
 {
     const char *type = NULL;
     xmlNode *msg = NULL;
@@ -300,20 +297,21 @@ cib_native_signon(cib_t *cib, const char *name, enum cib_conn_type type)
 
     cib->call_timeout = PCMK__IPC_TIMEOUT;
 
-    if (type == cib_command) {
-        cib->state = cib_connected_command;
-        channel = PCMK__SERVER_BASED_RW;
+    switch (type) {
+        case cib_command:
+        case cib_command_nonblocking:
+            // @COMPAT cib_command_nonblocking is deprecated since 3.0.2
+            cib->state = cib_connected_command;
+            channel = PCMK__SERVER_BASED_RW;
+            break;
 
-    } else if (type == cib_command_nonblocking) {
-        cib->state = cib_connected_command;
-        channel = PCMK__SERVER_BASED_SHM;
+        case cib_query:
+            cib->state = cib_connected_query;
+            channel = PCMK__SERVER_BASED_RO;
+            break;
 
-    } else if (type == cib_query) {
-        cib->state = cib_connected_query;
-        channel = PCMK__SERVER_BASED_RO;
-
-    } else {
-        return -ENOTCONN;
+        default:
+            return -ENOTCONN;
     }
 
     pcmk__trace("Connecting %s channel", channel);
@@ -437,8 +435,7 @@ cib_native_register_notification(cib_t *cib, const char *callback, int enabled)
 }
 
 static int
-cib_native_set_connection_dnotify(cib_t *cib,
-                                  void (*dnotify) (gpointer user_data))
+cib_native_set_connection_dnotify(cib_t *cib, void (*dnotify)(void *user_data))
 {
     cib_native_opaque_t *native = NULL;
 
@@ -489,19 +486,9 @@ cib_native_client_id(const cib_t *cib, const char **async_id,
 cib_t *
 cib_native_new(void)
 {
-    cib_native_opaque_t *native = NULL;
     cib_t *cib = cib_new_variant();
-
-    if (cib == NULL) {
-        return NULL;
-    }
-
-    native = calloc(1, sizeof(cib_native_opaque_t));
-
-    if (native == NULL) {
-        free(cib);
-        return NULL;
-    }
+    cib_native_opaque_t *native =
+        pcmk__assert_alloc(1, sizeof(cib_native_opaque_t));
 
     cib->variant = cib_native;
     cib->variant_opaque = native;

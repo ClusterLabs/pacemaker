@@ -57,13 +57,13 @@ struct sigchld_data_s {
 static bool
 sigchld_setup(struct sigchld_data_s *data)
 {
-    sigemptyset(&(data->mask));
-    sigaddset(&(data->mask), SIGCHLD);
+    sigemptyset(&data->mask);
+    sigaddset(&data->mask, SIGCHLD);
 
-    sigemptyset(&(data->old_mask));
+    sigemptyset(&data->old_mask);
 
     // Block SIGCHLD (saving previous set of blocked signals to restore later)
-    if (sigprocmask(SIG_BLOCK, &(data->mask), &(data->old_mask)) < 0) {
+    if (sigprocmask(SIG_BLOCK, &data->mask, &data->old_mask) < 0) {
         pcmk__info("Wait for child process completion failed: %s "
                    QB_XS " source=sigprocmask",
                    pcmk_rc_str(errno));
@@ -83,7 +83,7 @@ sigchld_open(struct sigchld_data_s *data)
 
     CRM_CHECK(data != NULL, return -1);
 
-    fd = signalfd(-1, &(data->mask), SFD_NONBLOCK);
+    fd = signalfd(-1, &data->mask, SFD_NONBLOCK);
     if (fd < 0) {
         pcmk__info("Wait for child process completion failed: %s "
                    QB_XS " source=signalfd",
@@ -139,8 +139,8 @@ static void
 sigchld_cleanup(struct sigchld_data_s *data)
 {
     // Restore the original set of blocked signals
-    if ((sigismember(&(data->old_mask), SIGCHLD) == 0)
-        && (sigprocmask(SIG_UNBLOCK, &(data->mask), NULL) < 0)) {
+    if ((sigismember(&data->old_mask, SIGCHLD) == 0)
+        && (sigprocmask(SIG_UNBLOCK, &data->mask, NULL) < 0)) {
         pcmk__warn("Could not clean up after child process completion: %s",
                    pcmk_rc_str(errno));
     }
@@ -207,8 +207,8 @@ sigchld_setup(struct sigchld_data_s *data)
     // Set SIGCHLD handler
     data->sa.sa_handler = (sighandler_t) sigchld_handler;
     data->sa.sa_flags = 0;
-    sigemptyset(&(data->sa.sa_mask));
-    if (sigaction(SIGCHLD, &(data->sa), &(data->old_sa)) < 0) {
+    sigemptyset(&data->sa.sa_mask);
+    if (sigaction(SIGCHLD, &data->sa, &data->old_sa) < 0) {
         pcmk__info("Wait for child process completion failed: %s "
                    QB_XS " source=sigaction",
                    pcmk_rc_str(errno));
@@ -252,7 +252,7 @@ static void
 sigchld_cleanup(struct sigchld_data_s *data)
 {
     // Restore the previous SIGCHLD handler
-    if (sigaction(SIGCHLD, &(data->old_sa), NULL) < 0) {
+    if (sigaction(SIGCHLD, &data->old_sa, NULL) < 0) {
         pcmk__warn("Could not clean up after child process completion: %s",
                    pcmk_rc_str(errno));
     }
@@ -357,7 +357,7 @@ svc_read_output(int fd, svc_action_t * op, bool is_stderr)
 }
 
 static int
-dispatch_stdout(gpointer userdata)
+dispatch_stdout(void *userdata)
 {
     svc_action_t *op = (svc_action_t *) userdata;
 
@@ -365,7 +365,7 @@ dispatch_stdout(gpointer userdata)
 }
 
 static int
-dispatch_stderr(gpointer userdata)
+dispatch_stderr(void *userdata)
 {
     svc_action_t *op = (svc_action_t *) userdata;
 
@@ -373,7 +373,7 @@ dispatch_stderr(gpointer userdata)
 }
 
 static void
-pipe_out_done(gpointer user_data)
+pipe_out_done(void *user_data)
 {
     svc_action_t *op = (svc_action_t *) user_data;
 
@@ -387,7 +387,7 @@ pipe_out_done(gpointer user_data)
 }
 
 static void
-pipe_err_done(gpointer user_data)
+pipe_err_done(void *user_data)
 {
     svc_action_t *op = (svc_action_t *) user_data;
 
@@ -409,7 +409,7 @@ static struct mainloop_fd_callbacks stderr_callbacks = {
 };
 
 static void
-set_ocf_env(const char *key, const char *value, gpointer user_data)
+set_ocf_env(const char *key, const char *value, void *user_data)
 {
     // @FIXME @COMPAT This seems like it should be a fatal error
     if (setenv(key, value, 1) != 0) {
@@ -421,7 +421,7 @@ set_ocf_env(const char *key, const char *value, gpointer user_data)
 }
 
 static void
-set_ocf_env_with_prefix(gpointer key, gpointer value, gpointer user_data)
+set_ocf_env_with_prefix(void *key, void *value, void *user_data)
 {
     const char *ckey = key;
 
@@ -437,7 +437,7 @@ set_ocf_env_with_prefix(gpointer key, gpointer value, gpointer user_data)
 }
 
 static void
-set_alert_env(gpointer key, gpointer value, gpointer user_data)
+set_alert_env(void *key, void *value, void *user_data)
 {
     int rc;
 
@@ -478,7 +478,7 @@ set_alert_env(gpointer key, gpointer value, gpointer user_data)
 static void
 add_action_env_vars(const svc_action_t *op)
 {
-    void (*env_setter)(gpointer, gpointer, gpointer) = NULL;
+    void (*env_setter)(void *, void *, void *) = NULL;
     if (op->agent == NULL) {
         env_setter = set_alert_env;  /* we deal with alert handler */
 
@@ -514,7 +514,7 @@ add_action_env_vars(const svc_action_t *op)
 }
 
 static void
-pipe_in_single_parameter(gpointer key, gpointer value, gpointer user_data)
+pipe_in_single_parameter(void *key, void *value, void *user_data)
 {
     svc_action_t *op = user_data;
     char *buffer = pcmk__assert_asprintf("%s=%s\n", (const char *) key,
@@ -543,12 +543,12 @@ static void
 pipe_in_action_stdin_parameters(const svc_action_t *op)
 {
     if (op->params) {
-        g_hash_table_foreach(op->params, pipe_in_single_parameter, (gpointer) op);
+        g_hash_table_foreach(op->params, pipe_in_single_parameter, (void *) op);
     }
 }
 
 gboolean
-recurring_action_timer(gpointer data)
+recurring_action_timer(void *data)
 {
     svc_action_t *op = data;
 
@@ -560,7 +560,7 @@ recurring_action_timer(gpointer data)
     op->opaque->repeat_timer = 0;
 
     services_action_async(op, NULL);
-    return FALSE;
+    return G_SOURCE_REMOVE;
 }
 
 /*!
@@ -631,10 +631,10 @@ finish_op_output(svc_action_t *op, bool is_stderr)
     int fd;
 
     if (is_stderr) {
-        source = &(op->opaque->stderr_gsource);
+        source = &op->opaque->stderr_gsource;
         fd = op->opaque->stderr_fd;
     } else {
-        source = &(op->opaque->stdout_gsource);
+        source = &op->opaque->stdout_gsource;
         fd = op->opaque->stdout_fd;
     }
 
@@ -645,8 +645,7 @@ finish_op_output(svc_action_t *op, bool is_stderr)
         if (op->synchronous) {
             close(fd);
         } else {
-            mainloop_del_fd(*source);
-            *source = NULL;
+            g_clear_pointer(source, mainloop_del_fd);
         }
     }
 }
@@ -707,11 +706,13 @@ parse_exit_reason_from_stderr(svc_action_t *op)
  * \param[in]     exitcode  Exit status of child process
  */
 static void
-async_action_complete(mainloop_child_t *p, int core, int signo, int exitcode)
+async_action_complete(pcmk__main_loop_child_t *p, int core, int signo,
+                      int exitcode)
 {
-    svc_action_t *op = mainloop_child_userdata(p);
+    svc_action_t *op = p->user_data;
 
-    mainloop_clear_child_userdata(p);
+    p->user_data = NULL;
+
     CRM_CHECK(op->pid == p->pid,
               services__set_result(op, services__generic_error(op),
                                    PCMK_EXEC_ERROR, "Bug in mainloop handling");
@@ -732,7 +733,7 @@ async_action_complete(mainloop_child_t *p, int core, int signo, int exitcode)
         log_op_output(op);
         parse_exit_reason_from_stderr(op);
 
-    } else if (mainloop_child_timeout(p)) {
+    } else if (p->timed_out) {
         const char *kind = services__action_kind(op);
 
         pcmk__info("%s %s[%d] timed out after %s", kind, op->id, op->pid,
@@ -1394,14 +1395,11 @@ services__execute_file(svc_action_t *op)
     }
 
     pcmk__trace("Waiting async for '%s'[%d]", op->opaque->exec, op->pid);
-    if (pcmk__is_set(op->flags, SVC_ACTION_LEAVE_GROUP)) {
-        mainloop_child_add_with_flags(op->pid, op->timeout, op->id, op,
-                                      mainloop_leave_pid_group,
-                                      async_action_complete);
-    } else {
-        mainloop_child_add_with_flags(op->pid, op->timeout, op->id, op, 0,
-                                      async_action_complete);
-    }
+
+    pcmk__main_loop_child_create(op->pid, op->id, op->timeout, op,
+                                 !pcmk__is_set(op->flags,
+                                               SVC_ACTION_LEAVE_GROUP),
+                                 async_action_complete);
 
     op->opaque->stdout_gsource = mainloop_add_fd(op->id,
                                                  G_PRIORITY_LOW,
