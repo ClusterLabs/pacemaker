@@ -104,7 +104,7 @@ cli_resource_print_operations(const char *rsc_id, const char *host_uname,
     }
 
     out->end_list(out);
-    g_list_free_full(ops, (GDestroyNotify) pcmk__xml_free);
+    g_list_free(ops);
     return rc;
 }
 
