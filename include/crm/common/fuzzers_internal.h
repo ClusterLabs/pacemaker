@@ -24,7 +24,7 @@ extern "C" {
 /* Helper code shared by the libFuzzer targets (built out-of-tree by OSS-Fuzz) */
 
 // Schema copy shipped with the fuzzer binaries
-#define SCHEMA_SUBDIR "pacemaker-schemas"
+#define PCMK__FUZZER_SCHEMA_SUBDIR "pacemaker-schemas"
 
 /*!
  * \internal
@@ -51,7 +51,8 @@ set_schema_dir(void)
     }
     exe[len] = '\0';
 
-    schema_dir = pcmk__assert_asprintf("%s/" SCHEMA_SUBDIR, dirname(exe));
+    schema_dir = pcmk__assert_asprintf("%s/" PCMK__FUZZER_SCHEMA_SUBDIR,
+                                       dirname(exe));
     setenv("PCMK_schema_directory", schema_dir, 0);
     free(schema_dir);
 }
