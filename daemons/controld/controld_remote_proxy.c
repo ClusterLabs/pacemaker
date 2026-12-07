@@ -182,11 +182,33 @@ remote_proxy_new(lrmd_t *lrmd, const char *node_name, const char *session_id,
     };
 
     remote_proxy_t *proxy = NULL;
+    enum pcmk_ipc_server server = pcmk_ipc_unknown;
 
     if(channel == NULL) {
         pcmk__err("No channel specified to proxy");
         remote_proxy_notify_destroy(lrmd, session_id);
         return NULL;
+    }
+
+    /* Pacemaker Remote only proxies its local clients of the CIB manager,
+     * attribute manager, fencer, and controller. The channel name comes from
+     * the remote node, so refuse anything else. Otherwise, the request would
+     * be relayed to a local server such as the executor or pacemakerd using
+     * the controller's privileged connection.
+     */
+    server = pcmk__parse_server(channel);
+    switch (server) {
+        case pcmk_ipc_attrd:
+        case pcmk_ipc_based:
+        case pcmk_ipc_controld:
+        case pcmk_ipc_fenced:
+            break;
+
+        default:
+            pcmk__warn("Rejecting IPC proxy connection from %s to unsupported "
+                       "server '%s'", node_name, channel);
+            remote_proxy_notify_destroy(lrmd, session_id);
+            return NULL;
     }
 
     proxy = pcmk__assert_alloc(1, sizeof(remote_proxy_t));
@@ -196,7 +218,7 @@ remote_proxy_new(lrmd_t *lrmd, const char *node_name, const char *session_id,
     proxy->lrm = lrmd;
 
     if ((pcmk__parse_server(crm_system_name) == pcmk_ipc_controld)
-        && (pcmk__parse_server(channel) == pcmk_ipc_controld)) {
+        && (server == pcmk_ipc_controld)) {
         // The controller doesn't need to connect to itself
         proxy->is_local = true;
 
