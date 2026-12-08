@@ -13,7 +13,6 @@
 #include <stdbool.h>                    // bool
 #include <stdio.h>
 #include <string.h>
-#include <sys/param.h>
 #include <sys/types.h>
 #include <unistd.h>
 

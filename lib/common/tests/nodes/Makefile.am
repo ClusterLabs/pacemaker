@@ -8,7 +8,6 @@
 #
 
 include $(top_srcdir)/mk/common.mk
-include $(top_srcdir)/mk/tap.mk
 include $(top_srcdir)/mk/unittest.mk
 
 # Add "_test" to the end of all test program names to simplify .gitignore.
@@ -20,5 +19,3 @@ check_PROGRAMS += pcmk_node_is_in_maintenance_test
 check_PROGRAMS += pcmk_node_is_online_test
 check_PROGRAMS += pcmk_node_is_pending_test
 check_PROGRAMS += pcmk_node_is_shutting_down_test
-
-TESTS = $(check_PROGRAMS)

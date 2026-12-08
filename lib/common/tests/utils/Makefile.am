@@ -8,7 +8,6 @@
 #
 
 include $(top_srcdir)/mk/common.mk
-include $(top_srcdir)/mk/tap.mk
 include $(top_srcdir)/mk/unittest.mk
 
 # Add "_test" to the end of all test program names to simplify .gitignore.
@@ -22,5 +21,3 @@ check_PROGRAMS += pcmk__lastfailure_name_test
 check_PROGRAMS += pcmk__lookup_user_test
 check_PROGRAMS += pcmk__realloc_test
 check_PROGRAMS += pcmk__timeout_ms2s_test
-
-TESTS = $(check_PROGRAMS)

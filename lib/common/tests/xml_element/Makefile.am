@@ -8,7 +8,6 @@
 #
 
 include $(top_srcdir)/mk/common.mk
-include $(top_srcdir)/mk/tap.mk
 include $(top_srcdir)/mk/unittest.mk
 
 # Add "_test" to the end of all test program names to simplify .gitignore
@@ -25,5 +24,3 @@ check_PROGRAMS += pcmk__xe_set_bool_test
 check_PROGRAMS += pcmk__xe_set_id_test
 check_PROGRAMS += pcmk__xe_set_score_test
 check_PROGRAMS += pcmk__xe_sort_attrs_test
-
-TESTS = $(check_PROGRAMS)

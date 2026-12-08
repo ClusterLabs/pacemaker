@@ -8,7 +8,6 @@
 #
 
 include $(top_srcdir)/mk/common.mk
-include $(top_srcdir)/mk/tap.mk
 include $(top_srcdir)/mk/unittest.mk
 
 CFLAGS += -DPCMK__TEST_SCHEMA_DIR='"$(abs_builddir)/schemas"'
@@ -26,8 +25,6 @@ SHARED_SCHEMA_TESTS += pcmk__schema_init_test
 FIND_X_0_SCHEMA_TEST =	pcmk__find_x_0_schema_test
 
 check_PROGRAMS =	$(SHARED_SCHEMA_TESTS) $(FIND_X_0_SCHEMA_TEST)
-
-TESTS = $(check_PROGRAMS)
 
 $(SHARED_SCHEMA_TESTS): setup-schema-dir
 
@@ -82,6 +79,5 @@ setup-find_x_0-schema-dir:
 		ln -sf ../$$f $$(basename $$f); \
 	  done )
 
-.PHONY: clean-local
 clean-local:
 	-rm -rf schemas

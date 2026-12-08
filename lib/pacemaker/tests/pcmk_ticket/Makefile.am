@@ -1,5 +1,5 @@
 #
-# Copyright 2024 the Pacemaker project contributors
+# Copyright 2024-2026 the Pacemaker project contributors
 #
 # The version control history for this file may have further details.
 #
@@ -8,7 +8,6 @@
 #
 
 include $(top_srcdir)/mk/common.mk
-include $(top_srcdir)/mk/tap.mk
 include $(top_srcdir)/mk/unittest.mk
 
 LDADD += $(top_builddir)/lib/pacemaker/libpacemaker.la
@@ -24,5 +23,3 @@ check_PROGRAMS += pcmk_ticket_info_test
 check_PROGRAMS += pcmk_ticket_remove_attr_test
 check_PROGRAMS += pcmk_ticket_set_attr_test
 check_PROGRAMS += pcmk_ticket_state_test
-
-TESTS = $(check_PROGRAMS)

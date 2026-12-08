@@ -8,7 +8,6 @@
 #
 
 include $(top_srcdir)/mk/common.mk
-include $(top_srcdir)/mk/tap.mk
 include $(top_srcdir)/mk/unittest.mk
 
 # Add "_test" to the end of all test program names to simplify .gitignore.
@@ -17,5 +16,3 @@ check_PROGRAMS += pcmk_parse_score_test
 check_PROGRAMS += pcmk_readable_score_test
 check_PROGRAMS += pcmk_str_is_infinity_test
 check_PROGRAMS += pcmk_str_is_minus_infinity_test
-
-TESTS = $(check_PROGRAMS)

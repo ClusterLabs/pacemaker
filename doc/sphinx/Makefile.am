@@ -12,6 +12,16 @@ include $(top_srcdir)/mk/common.mk
 include $(top_srcdir)/mk/release.mk
 include $(top_srcdir)/mk/uploads.mk
 
+# Analogous to AM_V_GEN
+book_verbose = $(book_verbose_@AM_V@)
+book_verbose_ = $(book_verbose_@AM_DEFAULT_V@)
+book_verbose_0 = @echo "  BOOK     $(@:%/_build=%): $(BOOK_FORMATS)";
+
+# Allow silencing stdout when not in verbose mode
+stdout_verbose = $(stdout_verbose_@AM_V@)
+stdout_verbose_ = $(stdout_verbose_@AM_DEFAULT_V@)
+stdout_verbose_0 = >/dev/null
+
 # Things you might want to override on the command line
 
 # Books to generate
@@ -117,10 +127,10 @@ $(BOOKS:%=%/conf.py): conf.py.in
 		$(<) > "$@"
 
 $(BOOK)/_build: $(STATIC_FILES) $(BOOK)/conf.py $(DEPS_$(BOOK)) $(wildcard $(srcdir)/$(BOOK)/*.rst)
-	@echo 'Building "$(subst _, ,$(BOOK))" because of $?' $(PCMK_quiet)
+	@echo 'Building "$(subst _, ,$(BOOK))" because of $?' $(stdout_verbose)
 	$(AM_V_at)rm -rf "$@"
-	$(AM_V_BOOK)for format in $(BOOK_FORMATS); do			\
-		echo -e "\n * Building $$format" $(PCMK_quiet);		\
+	$(book_verbose)for format in $(BOOK_FORMATS); do		\
+		echo -e "\n * Building $$format" $(stdout_verbose);	\
 		doctrees="doctrees";					\
 		real_format="$$format";					\
 		case "$$format" in					\
@@ -132,7 +142,7 @@ $(BOOK)/_build: $(STATIC_FILES) $(BOOK)/conf.py $(DEPS_$(BOOK)) $(wildcard $(src
 			-D latex_elements.papersize=$(PAPER)		\
 			$(SPHINXFLAGS)					\
 			"$(srcdir)/$(BOOK)" "$@/$$format"		\
-			$(PCMK_quiet);					\
+			$(stdout_verbose);				\
 		if [ "$$format" = "pdf" ]; then				\
 			$(MAKE) $(AM_MAKEFLAGS)	-C "$@/$$format"	\
 				all-pdf;				\
@@ -166,7 +176,6 @@ vars:
 	@echo "VERSION='$(VERSION)'"
 	@echo "PACKAGE_SERIES='$(PACKAGE_SERIES)'"
 
-.PHONY: all-local
 all-local:
 if BUILD_SPHINX_DOCS
 	@for book in $(BOOKS); do					\
@@ -176,7 +185,6 @@ if BUILD_SPHINX_DOCS
 	done
 endif
 
-.PHONY: install-data-local
 install-data-local: all-local
 if BUILD_SPHINX_DOCS
 	$(AM_V_at)for book in $(BOOKS); do				\
@@ -195,7 +203,6 @@ if BUILD_SPHINX_DOCS
 	done
 endif
 
-.PHONY: uninstall-local
 uninstall-local:
 if BUILD_SPHINX_DOCS
 	$(AM_V_at)for book in $(BOOKS); do		\
@@ -203,7 +210,6 @@ if BUILD_SPHINX_DOCS
 	done
 endif
 
-.PHONY: clean-local
 clean-local:
 	$(AM_V_at)-rm -rf				\
 		$(BOOKS:%="$(builddir)/%/_build")	\
