@@ -118,6 +118,33 @@ is_dangling_guest_node(pcmk_node_t *node)
            && pcmk__is_set(node->priv->remote->flags,
                            pcmk__rsc_removed_launched);
 }
+/*!
+ * \internal
+ * \brief Record that a resource's state is known on a node
+ *
+ * \param[in,out] rsc   Resource whose probed-node history is updated
+ * \param[in]     node  Node where the resource's state is known
+ */
+static void
+mark_probed_node(pcmk_resource_t *rsc, const pcmk_node_t *node)
+{
+    for (pcmk_resource_t *iter = rsc; iter != NULL; iter = iter->priv->parent) {
+        if (g_hash_table_lookup(iter->priv->probed_nodes,
+                                node->priv->id) == NULL) {
+            pcmk_node_t *n = pe__copy_node(node);
+
+            pcmk__rsc_trace(rsc, "%s (%s in history) known on %s",
+                            rsc->id,
+                            pcmk__s(rsc->priv->history_id, "the same"),
+                            pcmk__node_name(n));
+            g_hash_table_insert(iter->priv->probed_nodes,
+                                (void *) n->priv->id, n);
+        }
+        if (pcmk__is_set(iter->flags, pcmk__rsc_unique)) {
+            break;
+        }
+    }
+}
 
 /*!
  * \brief Schedule a fence action for a node
@@ -2390,25 +2417,7 @@ process_rsc_state(pcmk_resource_t *rsc, pcmk_node_t *node,
 
     /* process current state */
     if (rsc->priv->orig_role != pcmk_role_unknown) {
-        pcmk_resource_t *iter = rsc;
-
-        while (iter) {
-            if (g_hash_table_lookup(iter->priv->probed_nodes,
-                                    node->priv->id) == NULL) {
-                pcmk_node_t *n = pe__copy_node(node);
-
-                pcmk__rsc_trace(rsc, "%s (%s in history) known on %s",
-                                rsc->id,
-                                pcmk__s(rsc->priv->history_id, "the same"),
-                                pcmk__node_name(n));
-                g_hash_table_insert(iter->priv->probed_nodes,
-                                    (void *) n->priv->id, n);
-            }
-            if (pcmk__is_set(iter->flags, pcmk__rsc_unique)) {
-                break;
-            }
-            iter = iter->priv->parent;
-        }
+        mark_probed_node(rsc, node);
     }
 
     /* If a managed resource is believed to be running, but node is down ... */
