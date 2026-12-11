@@ -179,7 +179,7 @@ attrd_erase_cb(xmlNode *msg, int call_id, int rc, xmlNode *output,
 }
 
 #define XPATH_TRANSIENT "//" PCMK__XE_NODE_STATE    \
-                        "[@" PCMK_XA_UNAME "='%s']" \
+                        "[@" PCMK_XA_UNAME "=%s]"   \
                         "/" PCMK__XE_TRANSIENT_ATTRIBUTES
 
 /*!
@@ -193,10 +193,17 @@ attrd_cib_erase_transient_attrs(const char *node)
 {
     int call_id = 0;
     char *xpath = NULL;
+    gchar *node_expr = NULL;
 
     CRM_CHECK(node != NULL, return);
 
-    xpath = pcmk__assert_asprintf(XPATH_TRANSIENT, node);
+    /* The node name comes from a peer-remove request, which any client that
+     * can reach our IPC socket may send, and this removal is made with the
+     * daemon's own CIB privileges rather than the requester's
+     */
+    node_expr = pcmk__xpath_quote(node);
+    xpath = pcmk__assert_asprintf(XPATH_TRANSIENT, node_expr);
+    g_free(node_expr);
 
     pcmk__debug("Clearing transient node attributes for %s from CIB using %s",
                 node, xpath);
@@ -393,6 +400,12 @@ static int
 add_unset_attr_update(const attribute_t *attr, const char *attr_id,
                       const char *node_id, const char *set_id)
 {
+    /* Unlike the IDs, which we generate, the attribute name is whatever the
+     * requesting client or peer sent, and the status section doesn't constrain
+     * it in any way
+     */
+    gchar *name_expr = pcmk__xpath_quote(attr->id);
+
     char *xpath = pcmk__assert_asprintf("/" PCMK_XE_CIB
                                         "/" PCMK_XE_STATUS
                                         "/" PCMK__XE_NODE_STATE
@@ -402,13 +415,14 @@ add_unset_attr_update(const attribute_t *attr, const char *attr_id,
                                         "/%s[@" PCMK_XA_ID "='%s']"
                                         "/" PCMK_XE_NVPAIR
                                             "[@" PCMK_XA_ID "='%s' "
-                                             "and @" PCMK_XA_NAME "='%s']",
+                                             "and @" PCMK_XA_NAME "=%s]",
                                         node_id, node_id, attr->set_type,
-                                        set_id, attr_id, attr->id);
+                                        set_id, attr_id, name_expr);
 
     int rc = the_cib->cmds->remove(the_cib, xpath, NULL,
                                    cib_xpath|cib_transaction);
 
+    g_free(name_expr);
     free(xpath);
     return pcmk_legacy2rc(rc);
 }
