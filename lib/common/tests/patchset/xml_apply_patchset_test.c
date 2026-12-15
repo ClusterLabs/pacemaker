@@ -1,0 +1,296 @@
+/*
+ * Copyright 2026 the Pacemaker project contributors
+ *
+ * The version control history for this file may have further details.
+ *
+ * This source code is licensed under the GNU General Public License version 2
+ * or later (GPLv2+) WITHOUT ANY WARRANTY.
+ */
+
+#include <crm_internal.h>
+
+#include <glib.h>                           // GString, g_*
+#include <libxml/tree.h>                    // xmlNode
+
+#include <crm/common/unittest_internal.h>
+#include <crm/common/xml.h>
+
+/* @TODO Some high-level wishlist items:
+ * * Test each type of change individually.
+ * * Test more combinations of changes within a patchset:
+ *   - Changes that are totally separate (for basic sanity)
+ *   - Changes that affect the same elements, where the changes may be of the
+ *     same type or of different types (patchset may be invalid)
+ *   - Changes that are separate but interact. For example, a delete change
+ *     affects the relative positions of sibling nodes, so we should test that
+ *     create and move changes within the same patchset have their positions
+ *     applied correctly.
+ * * Test with check_version argument set to true and false in more places.
+ * * Thoroughly test changes involving comment nodes -- or likely better still,
+ *   start ignoring changes to comments at a compatibility break.
+ * * Rename pcmk__element_xpath() to reflect that it applies not only to element
+ *   nodes. Clarify its behavior for non-element nodes.
+ * * Improve and test patchset validation. For example:
+ *   - Non-element patchset (invalid)
+ *   - Source and target versions differ but don't appear in a modify change for
+ *     the top-level PCMK_XE_CIB element
+ *   - Supported node type for creation and XPath matching
+ *   - Valid XPath expression
+ *   - Unambiguous XPath expression (including for comment nodes)
+ *   - No integer overflow or out-of-bounds position values
+ *   - PCMK_XE_CHANGE_LIST required for modify change, perhaps. The
+ *     diff-2.30.rng schema requires a change-list with one or more change-attr
+ *     children. The schema is based on the patchsets that xml_create_patchset()
+ *     creates. However, applying a patchset does not currently require a
+ *     change-list, and in fact the PCMK_XE_CHANGE_RESULT would make it
+ *     redundant.
+ */
+
+
+/*
+ * Constructors
+ *
+ * Some constructor functions in this file should have "create" in their name
+ * instead of "new" (see "Constructors" in Pacemaker Development). However,
+ * "create" would be confusing since there are many references to "create
+ * changes". We would have constructor names like "create_create_change".
+ */
+
+/*!
+ * \internal
+ * \brief Create a \c PCMK_XE_DIFF element
+ *
+ * \param[in] format  Value for element's \c PCMK_XA_FORMAT attribute. To be
+ *                    valid, this should be \c "2".
+ *
+ * \return Newly allocated \c PCMK_XE_DIFF element with the given format
+ *
+ * \note The \c diff-2.30.rng schema requires a \c PCMK_XE_VERSION child, but
+ *       \c xml_apply_patchset() does not. The schema was written as a
+ *       description of the \c xml_create_patchset() return value.
+ * \note The caller is responsible for freeing the return value using
+ *       \c pcmk__xml_free().
+ */
+static xmlNode *
+new_patchset(const char *format)
+{
+    xmlNode *patchset = pcmk__xe_create(NULL, PCMK_XE_DIFF);
+
+    pcmk__xe_set(patchset, PCMK_XA_FORMAT, format);
+    return patchset;
+}
+
+
+/*
+ * Helper macros for \c PCMK_XE_OP_DEFAULTS
+ */
+
+/* ID for \c PCMK_XE_META_ATTRIBUTES child of \c PCMK_XE_OP_DEFAULTS, and prefix
+ * for its descendants' IDs
+ */
+#define OP_DEFAULTS_META "op-defaults-meta"
+
+/*!
+ * \internal
+ * \brief Construct an ID for a \c PCMK_XE_OP_DEFAULTS meta-attribute nvpair
+ *
+ * \param[in] attr  Meta-attribute base name
+ *
+ * \return \p attr prefixed with <tt>OP_DEFAULTS_META "-"</tt>
+ */
+#define OP_DEFAULTS_META_ATTR_ID(attr) OP_DEFAULTS_META "-" attr
+
+/*!
+ * \internal
+ * \brief Construct a name for a \c PCMK_XE_OP_DEFAULTS meta-attribute nvpair
+ *
+ * \param[in] attr  Meta-attribute base name
+ *
+ * \return \p attr suffixed with \c "-name"
+ */
+#define ATTR_NAME(attr) attr "-name"
+
+/*!
+ * \internal
+ * \brief Construct a value for a \c PCMK_XE_OP_DEFAULTS meta-attribute nvpair
+ *
+ * \param[in] attr  Meta-attribute base name
+ *
+ * \return \p attr suffixed with \c "-value"
+ */
+#define ATTR_VALUE(attr) attr "-value"
+
+// Op defaults meta-attribute base names
+#define ATTR1 "attr1"
+#define ATTR2 "attr2"
+
+
+/*
+ * Base CIB and XPath macros
+ */
+
+// Base CIB to which changes are applied
+#define ORIG_CIB                                                            \
+    "<" PCMK_XE_CIB                                                         \
+    " " PCMK_XA_ADMIN_EPOCH "='2'"                                          \
+    " " PCMK_XA_EPOCH "='4'"                                                \
+    " " PCMK_XA_NUM_UPDATES "='6'>"                                         \
+        "<" PCMK_XE_CONFIGURATION ">"                                       \
+            "<" PCMK_XE_CRM_CONFIG "/>"                                     \
+            "<" PCMK_XE_NODES "/>"                                          \
+            "<" PCMK_XE_RESOURCES "/>"                                      \
+            "<" PCMK_XE_CONSTRAINTS "/>"                                    \
+            "<" PCMK_XE_RSC_DEFAULTS "/>"                                   \
+            "<" PCMK_XE_OP_DEFAULTS ">"                                     \
+                "<" PCMK_XE_META_ATTRIBUTES                                 \
+                " " PCMK_XA_ID "='" OP_DEFAULTS_META "'"                    \
+                ">"                                                         \
+                    "<" PCMK_XE_NVPAIR                                      \
+                    " " PCMK_XA_ID "='" OP_DEFAULTS_META_ATTR_ID(ATTR1) "'" \
+                    " " PCMK_XA_NAME "='" ATTR_NAME(ATTR1) "'"              \
+                    " " PCMK_XA_VALUE "='" ATTR_VALUE(ATTR1) "'"            \
+                    "/>"                                                    \
+                    "<" PCMK_XE_NVPAIR                                      \
+                    " " PCMK_XA_ID "='" OP_DEFAULTS_META_ATTR_ID(ATTR2) "'" \
+                    " " PCMK_XA_NAME "='" ATTR_NAME(ATTR2) "'"              \
+                    " " PCMK_XA_VALUE "='" ATTR_VALUE(ATTR2) "'"            \
+                    "/>"                                                    \
+                "</" PCMK_XE_META_ATTRIBUTES ">"                            \
+            "</" PCMK_XE_OP_DEFAULTS ">"                                    \
+        "</" PCMK_XE_CONFIGURATION ">"                                      \
+        "<" PCMK_XE_STATUS "/>"                                             \
+    "</" PCMK_XE_CIB ">"
+
+
+/*
+ * Wrapper macros for CMocka assertions
+ */
+
+/*!
+ * \internal
+ * \brief Assert that two XML trees are equal
+ *
+ * Equality is checked by first serializing each XML tree as a string and then
+ * comparing the strings.
+ *
+ * \param[in] xml1  First XML tree to compare (<tt>const xmlNode *</tt>)
+ * \param[in] xml2  Second XML tree to compare (<tt>const xmlNode *</tt>)
+ */
+#define assert_xml_equal(xml1, xml2) do {           \
+        GString *buf1 = g_string_sized_new(1024);   \
+        GString *buf2 = g_string_sized_new(1024);   \
+                                                    \
+        pcmk__xml_string(xml1, 0, buf1, 0);         \
+        pcmk__xml_string(xml2, 0, buf2, 0);         \
+        assert_string_equal(buf1->str, buf2->str);  \
+                                                    \
+        g_string_free(buf1, true);                  \
+        g_string_free(buf2, true);                  \
+    } while (0)
+
+/*!
+ * \internal
+ * \brief Assert that a patchset is applied as expected
+ *
+ * This applies the given patchset to \c ORIG_CIB and asserts that the
+ * \c xml_apply_patchset() return code and the resulting CIB are as expected.
+ *
+ * \param[in] patchset           Patchset to apply (<tt>const xmlNode *</tt>)
+ * \param[in] expected_rc        Expected \c xml_apply_patchset() return code
+ *                               (<tt>const char *</tt>)
+ * \param[in] expected_result_s  String respresentation of expected result CIB
+ *                               (<tt>const char *</tt>)
+ */
+#define assert_apply_patchset(patchset, expected_rc,                    \
+                              expected_result_s) do {                   \
+                                                                        \
+        xmlNode *cib = pcmk__xml_parse(ORIG_CIB);                       \
+        xmlNode *expected_result = pcmk__xml_parse(expected_result_s);  \
+        int rc = pcmk_ok;                                               \
+                                                                        \
+        assert_non_null(cib);                                           \
+        assert_non_null(expected_result);                               \
+                                                                        \
+        rc = xml_apply_patchset(cib, patchset, true);                   \
+        assert_int_equal(rc, expected_rc);                              \
+        assert_xml_equal(cib, expected_result);                         \
+                                                                        \
+        pcmk__xml_free(cib);                                            \
+        pcmk__xml_free(expected_result);                                \
+    } while (0)
+
+
+/*
+ * Tests
+ */
+
+/*!
+ * \internal
+ * \brief Apply a patchset to a \c NULL CIB
+ *
+ * Calling \c xml_apply_patchset() with a \c NULL \c xml argument succeeds if
+ * the \c patchset argument is also \c NULL. Otherwise, it produces undefined
+ * behavior and may cause a segmentation fault via null pointer dereference.
+ *
+ * \param[in] state  Ignored
+ *
+ * \todo @FIXME \c xml_apply_patchset() currently accepts a \c NULL \c xml
+ *       argument and tries to apply the patchset to it. Since this is a memory
+ *       management error, we disable the test via a preprocessor guard. We
+ *       should return \c -EINVAL from \c xml_apply_patchset() instead.
+ */
+static void
+null_cib(void **state)
+{
+    xmlNode *patchset = new_patchset("2");
+
+    assert_int_equal(xml_apply_patchset(NULL, NULL, true), pcmk_ok);
+    assert_int_equal(xml_apply_patchset(NULL, NULL, false), pcmk_ok);
+
+#if 0
+    assert_int_equal(xml_apply_patchset(NULL, patchset, true), -EINVAL);
+    assert_int_equal(xml_apply_patchset(NULL, patchset, false), -EINVAL);
+#endif  // 0
+
+    pcmk__xml_free(patchset);
+}
+
+/*!
+ * \internal
+ * \brief Apply a \c NULL patchset
+ *
+ * A \c NULL patchset is valid and has no effect.
+ *
+ * \param[in] state  Ignored
+ */
+static void
+null_patchset(void **state)
+{
+    assert_apply_patchset(NULL, pcmk_ok, ORIG_CIB);
+}
+
+/*!
+ * \internal
+ * \brief Apply an empty patchset
+ *
+ * A patchset with correct format and no children is valid and has no effect.
+ *
+ * \param[in] state  Ignored
+ *
+ * \note The \c diff-2.30.rng schema requires one or more \c PCMK_XE_CHANGE
+ *       children, but \c xml_apply_patchset() does not. The schema was written
+ *       as a description of the \c xml_create_patchset() return value.
+ */
+static void
+empty_patchset(void **state)
+{
+    xmlNode *patchset = new_patchset("2");
+
+    assert_apply_patchset(patchset, pcmk_ok, ORIG_CIB);
+    pcmk__xml_free(patchset);
+}
+
+PCMK__UNIT_TEST(pcmk__xml_test_setup_group, pcmk__xml_test_teardown_group,
+                cmocka_unit_test(null_cib),
+                cmocka_unit_test(null_patchset),
+                cmocka_unit_test(empty_patchset))
