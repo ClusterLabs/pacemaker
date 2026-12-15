@@ -228,29 +228,20 @@ new_patchset(const char *format)
  * \internal
  * \brief Apply a patchset to a \c NULL CIB
  *
- * Calling \c xml_apply_patchset() with a \c NULL \c xml argument succeeds if
- * the \c patchset argument is also \c NULL. Otherwise, it produces undefined
- * behavior and may cause a segmentation fault via null pointer dereference.
+ * Calling \c xml_apply_patchset() with a \c NULL \c xml argument fails with
+ * \c -EINVAL.
  *
  * \param[in] state  Ignored
- *
- * \todo @FIXME \c xml_apply_patchset() currently accepts a \c NULL \c xml
- *       argument and tries to apply the patchset to it. Since this is a memory
- *       management error, we disable the test via a preprocessor guard. We
- *       should return \c -EINVAL from \c xml_apply_patchset() instead.
  */
 static void
 null_cib(void **state)
 {
     xmlNode *patchset = new_patchset("2");
 
-    assert_int_equal(xml_apply_patchset(NULL, NULL, true), pcmk_ok);
-    assert_int_equal(xml_apply_patchset(NULL, NULL, false), pcmk_ok);
-
-#if 0
+    assert_int_equal(xml_apply_patchset(NULL, NULL, true), -EINVAL);
+    assert_int_equal(xml_apply_patchset(NULL, NULL, false), -EINVAL);
     assert_int_equal(xml_apply_patchset(NULL, patchset, true), -EINVAL);
     assert_int_equal(xml_apply_patchset(NULL, patchset, false), -EINVAL);
-#endif  // 0
 
     pcmk__xml_free(patchset);
 }
