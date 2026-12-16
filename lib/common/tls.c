@@ -425,6 +425,7 @@ pcmk__read_handshake_data(const pcmk__client_t *client)
         gnutls_certificate_verification_status_print(status, type, &out, 0);
         pcmk__err("Certificate verification failed: %s", out.data);
         gnutls_free(out.data);
+        return EPROTO;
     } else if (rc != GNUTLS_E_SUCCESS) {
         pcmk__err("TLS handshake with remote client failed: %s " QB_XS " rc=%d",
                   gnutls_strerror(rc), rc);
