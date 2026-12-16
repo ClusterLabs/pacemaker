@@ -10,6 +10,7 @@
 #include <crm_internal.h>
 
 #include <ftw.h>
+#include <string.h>
 #include <unistd.h>
 #include <sys/stat.h>
 
@@ -94,6 +95,14 @@ write_extra_schema_file(xmlNode *xml, void *user_data)
     file = pcmk__xe_get(xml, PCMK_XA_PATH);
     if (file == NULL) {
         pcmk__warn("No destination path given in schema request");
+        return;
+    }
+
+    if (pcmk__str_any_of(file, "", ".", "..", NULL)
+        || (strchr(file, '/') != NULL)) {
+
+        pcmk__warn("Ignoring schema file with unacceptable destination "
+                   "path '%s'", file);
         return;
     }
 
