@@ -433,9 +433,52 @@ invalid_patchset_version(void **state)
     pcmk__xml_free(patchset);
 }
 
+/*!
+ * \internal
+ * \brief Apply a patchset with source version older than the original CIB
+ *
+ * Applying a patchset whose source version is older than the version in the
+ * original CIB (that is, the XML to which the patchset is applied) fails with
+ * fails with \c -pcmk_err_old_data and leaves the CIB unchanged.
+ *
+ * \param[in] state  Ignored
+ */
+static void
+source_older_than_cib(void **state)
+{
+    xmlNode *patchset = new_patchset("2");
+    xmlNode *version = pcmk__xe_create(patchset, PCMK_XE_VERSION);
+    xmlNode *source = pcmk__xe_create(version, PCMK_XE_SOURCE);
+    xmlNode *target = pcmk__xe_create(version, PCMK_XE_TARGET);
+
+    // ORIG_CIB has versions "2", "4", "6"
+    set_version_attrs(source, "2", "4", "6");
+    set_version_attrs(target, "2", "4", "7");
+
+    // Simple change lets us verify that the patchset's changes are not applied
+    new_delete_change(patchset, OP_DEFAULTS_XPATH);
+
+    // Test with older PCMK_XA_ADMIN_EPOCH and restore original
+    pcmk__xe_set(source, PCMK_XA_ADMIN_EPOCH, "1");
+    assert_apply_patchset(patchset, -pcmk_err_old_data, ORIG_CIB);
+    pcmk__xe_set(source, PCMK_XA_ADMIN_EPOCH, "2");
+
+    // Test with older PCMK_XA_EPOCH and restore original
+    pcmk__xe_set(source, PCMK_XA_EPOCH, "3");
+    assert_apply_patchset(patchset, -pcmk_err_old_data, ORIG_CIB);
+    pcmk__xe_set(source, PCMK_XA_EPOCH, "4");
+
+    // Test with older PCMK_XA_NUM_UPDATES
+    pcmk__xe_set(source, PCMK_XA_NUM_UPDATES, "5");
+    assert_apply_patchset(patchset, -pcmk_err_old_data, ORIG_CIB);
+
+    pcmk__xml_free(patchset);
+}
+
 PCMK__UNIT_TEST(pcmk__xml_test_setup_group, pcmk__xml_test_teardown_group,
                 cmocka_unit_test(null_cib),
                 cmocka_unit_test(null_patchset),
                 cmocka_unit_test(empty_patchset),
                 cmocka_unit_test(invalid_format),
-                cmocka_unit_test(invalid_patchset_version))
+                cmocka_unit_test(invalid_patchset_version),
+                cmocka_unit_test(source_older_than_cib))
