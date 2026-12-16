@@ -48,7 +48,7 @@
 
 
 /*
- * Constructors
+ * Constructors and setters
  *
  * Some constructor functions in this file should have "create" in their name
  * instead of "new" (see "Constructors" in Pacemaker Development). However,
@@ -126,6 +126,27 @@ new_patchset(const char *format)
 
     pcmk__xe_set(patchset, PCMK_XA_FORMAT, format);
     return patchset;
+}
+
+/*!
+ * \internal
+ * \brief Set version attributes in an XML element
+ *
+ * \param[in,out] xml          XML element
+ * \param[in]     admin_epoch  Value for \c PCMK_XA_ADMIN_EPOCH
+ * \param[in]     epoch        Value for \c PCMK_XA_EPOCH
+ * \param[in]     num_updates  Value for \c PCMK_XA_NUM_UPDATES
+ *
+ * \note Valid attribute values must be nonnegative integers. This function
+ *       takes string arguments so that we can test invalid values.
+ */
+static void
+set_version_attrs(xmlNode *xml, const char *admin_epoch, const char *epoch,
+                  const char *num_updates)
+{
+    pcmk__xe_set(xml, PCMK_XA_ADMIN_EPOCH, admin_epoch);
+    pcmk__xe_set(xml, PCMK_XA_EPOCH, epoch);
+    pcmk__xe_set(xml, PCMK_XA_NUM_UPDATES, num_updates);
 }
 
 
@@ -370,8 +391,51 @@ invalid_format(void **state)
     pcmk__xml_free(patchset);
 }
 
+/*!
+ * \internal
+ * \brief Apply a patchset with an invalid source or target version
+ *
+ * Applying a patchset with an invalid (unparsable) source or target version
+ * fails with \c -EINVAL and leaves the CIB unchanged.
+ *
+ * \param[in] state  Ignored
+ *
+ * \note This does not exhaustively test validity checking for source and target
+ *       versions. That would be better suited for a unit test of
+ *       \c pcmk__xml_patchset_versions().
+ */
+static void
+invalid_patchset_version(void **state)
+{
+    xmlNode *patchset = new_patchset("2");
+    xmlNode *version = pcmk__xe_create(patchset, PCMK_XE_VERSION);
+    xmlNode *source = pcmk__xe_create(version, PCMK_XE_SOURCE);
+    xmlNode *target = pcmk__xe_create(version, PCMK_XE_TARGET);
+
+    // ORIG_CIB has versions "2", "4", "6"
+    set_version_attrs(source, "2", "4", "6");
+    set_version_attrs(target, "2", "4", "7");
+
+    // Simple change lets us verify that the patchset's changes are not applied
+    new_delete_change(patchset, OP_DEFAULTS_XPATH);
+
+    // Bad source and good target
+    pcmk__xe_set(source, PCMK_XA_NUM_UPDATES, "bad");
+    assert_apply_patchset(patchset, -EINVAL, ORIG_CIB);
+
+    // Restore original value
+    pcmk__xe_set(source, PCMK_XA_NUM_UPDATES, "6");
+
+    // Good source and bad target
+    pcmk__xe_set(target, PCMK_XA_NUM_UPDATES, "bad");
+    assert_apply_patchset(patchset, -EINVAL, ORIG_CIB);
+
+    pcmk__xml_free(patchset);
+}
+
 PCMK__UNIT_TEST(pcmk__xml_test_setup_group, pcmk__xml_test_teardown_group,
                 cmocka_unit_test(null_cib),
                 cmocka_unit_test(null_patchset),
                 cmocka_unit_test(empty_patchset),
-                cmocka_unit_test(invalid_format))
+                cmocka_unit_test(invalid_format),
+                cmocka_unit_test(invalid_patchset_version))
