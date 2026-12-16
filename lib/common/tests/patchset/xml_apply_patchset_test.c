@@ -58,6 +58,54 @@
 
 /*!
  * \internal
+ * \brief Create a \c PCMK_XE_CHANGE element
+ *
+ * \param[in,out] parent     Parent of newly created element
+ * \param[in]     operation  Value for element's \c PCMK_XA_OPERATION attribute
+ * \param[in]     path       Value for element's \c PCMK_XA_PATH attribute
+ * \param[in]     position   Value for element's \c PCMK_XE_POSITION attribute
+ *
+ * \return Newly allocated \c PCMK_XE_CHANGE element with the given attributes
+ *
+ * \note The caller is responsible for freeing the return value using
+ *       \c pcmk__xml_free().
+ */
+static xmlNode *
+new_change(xmlNode *parent, const char *operation, const char *path,
+           const char *position)
+{
+    xmlNode *change = pcmk__xe_create(parent, PCMK_XE_CHANGE);
+
+    pcmk__xe_set(change, PCMK_XA_OPERATION, operation);
+    pcmk__xe_set(change, PCMK_XA_PATH, path);
+    pcmk__xe_set(change, PCMK_XE_POSITION, position);
+    return change;
+}
+
+/*!
+ * \internal
+ * \brief Create a \c PCMK_XE_CHANGE element for a delete change
+ *
+ * \param[in,out] parent  Parent of newly created element. To be valid, this
+ *                        should be a \c PCMK_XE_DIFF element.
+ * \param[in]     path    Simplified XPath expression matching node to delete
+ *                        (see \c pcmk__element_xpath() and
+ *                        \c search_v2_xpath())
+ *
+ * \return Newly allocated \c PCMK_XE_CHANGE element with operation
+ *         \c PCMK_VALUE_DELETE and the given path
+ *
+ * \note The caller is responsible for freeing the return value using
+ *       \c pcmk__xml_free().
+ */
+static inline xmlNode *
+new_delete_change(xmlNode *parent, const char *path)
+{
+    return new_change(parent, PCMK_VALUE_DELETE, path, NULL);
+}
+
+/*!
+ * \internal
  * \brief Create a \c PCMK_XE_DIFF element
  *
  * \param[in] format  Value for element's \c PCMK_XA_FORMAT attribute. To be
@@ -160,6 +208,9 @@ new_patchset(const char *format)
         "</" PCMK_XE_CONFIGURATION ">"                                      \
         "<" PCMK_XE_STATUS "/>"                                             \
     "</" PCMK_XE_CIB ">"
+
+#define CONFIGURATION_XPATH "/" PCMK_XE_CIB "/" PCMK_XE_CONFIGURATION
+#define OP_DEFAULTS_XPATH CONFIGURATION_XPATH "/" PCMK_XE_OP_DEFAULTS
 
 
 /*
@@ -281,7 +332,46 @@ empty_patchset(void **state)
     pcmk__xml_free(patchset);
 }
 
+/*!
+ * \internal
+ * \brief Apply a patchset with an invalid format
+ *
+ * Applying a patchset whose \c PCMK_XA_FORMAT attribute is missing, is
+ * unparsable as an \c int, or parses to an \c int other with 2, fails with
+ * \c -EINVAL and leaves the CIB unchanged.
+ *
+ * \param[in] state  Ignored
+ *
+ * \todo A format value that begins with numeric input but has trailing garbage
+ *       is considered valid. For example, "2b" parses to 2. This is due to the
+ *       behavior of \c pcmk__xe_get_int(). Consider whether we should be
+ *       stricter when parsing integer attributes from XML, but note that the
+ *       implications may be far-reaching.
+ */
+static void
+invalid_format(void **state)
+{
+    xmlNode *patchset = new_patchset(NULL);
+
+    // Simple change lets us verify that the patchset's changes are not applied
+    new_delete_change(patchset, OP_DEFAULTS_XPATH);
+
+    // Format is unset
+    assert_apply_patchset(patchset, -EINVAL, ORIG_CIB);
+
+    // Format is unparsable as an int
+    pcmk__xe_set(patchset, PCMK_XA_FORMAT, "bad");
+    assert_apply_patchset(patchset, -EINVAL, ORIG_CIB);
+
+    // Format is set to a number other than 2
+    pcmk__xe_set(patchset, PCMK_XA_FORMAT, "1");
+    assert_apply_patchset(patchset, -EINVAL, ORIG_CIB);
+
+    pcmk__xml_free(patchset);
+}
+
 PCMK__UNIT_TEST(pcmk__xml_test_setup_group, pcmk__xml_test_teardown_group,
                 cmocka_unit_test(null_cib),
                 cmocka_unit_test(null_patchset),
-                cmocka_unit_test(empty_patchset))
+                cmocka_unit_test(empty_patchset),
+                cmocka_unit_test(invalid_format))
