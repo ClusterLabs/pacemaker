@@ -188,6 +188,9 @@ pcmk__parse_constraint_role(const char *id, const char *role_spec,
  *                        (or NULL to skip searching tags)
  *
  * \return true if id refers to a resource (possibly indirectly via a tag)
+ *
+ * \note If the return value is \c true, then either \p *rsc or \p *tag (but not
+ *       both) is non-<tt>NULL</tt>.
  */
 bool
 pcmk__valid_resource_or_tag(const pcmk_scheduler_t *scheduler, const char *id,
