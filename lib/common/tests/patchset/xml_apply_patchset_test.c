@@ -522,6 +522,71 @@ source_newer_than_cib(void **state)
     pcmk__xml_free(patchset);
 }
 
+/*!
+ * \internal
+ * \brief Apply a patchset with target version not newer than source version
+ *
+ * Applying a patchset whose target version is not newer than its source version
+ * fails with \c -pcmk_err_old_data and leaves the CIB unchanged.
+ *
+ * In the tests in this function, the source version is equal to the original
+ * CIB version. This ensures that errors come from the target versions being too
+ * old, rather than from the source version not matching the CIB version.
+ *
+ * \param[in] state  Ignored
+ *
+ * \todo @FIXME The \c check_patchset_versions() function does not apply
+ *       precedence among the version attributes correctly. The order of
+ *       precedence is \c PCMK_XA_ADMIN_EPOCH, \c PCMK_XA_EPOCH,
+ *       \c PCMK_XA_NUM_UPDATES. If \c PCMK_XA_ADMIN_EPOCH is lower in the
+ *       target than in the source, then the target version is lower than the
+ *       source version, regardless of the values of \c PCMK_XA_EPOCH and
+ *       \c PCMK_XA_NUM_UPDATES. \c check_patchset_versions() incorrectly
+ *       treats any higher attribute as meaning the entire version is newer. For
+ *       example, it treats "1.5.7" as newer than "2.4.6" and allows a target
+ *       and source with these respective versions.
+ */
+static void
+target_not_newer_than_source(void **state)
+{
+    xmlNode *patchset = new_patchset("2");
+    xmlNode *version = pcmk__xe_create(patchset, PCMK_XE_VERSION);
+    xmlNode *source = pcmk__xe_create(version, PCMK_XE_SOURCE);
+    xmlNode *target = pcmk__xe_create(version, PCMK_XE_TARGET);
+
+    // ORIG_CIB has versions "2", "4", "6"
+    set_version_attrs(source, "2", "4", "6");
+
+    // Simple change lets us verify that the patchset's changes are not applied
+    new_delete_change(patchset, OP_DEFAULTS_XPATH);
+
+    /* Older PCMK_XA_ADMIN_EPOCH takes precedence over newer PCMK_XA_EPOCH and
+     * PCMK_XA_NUM_UPDATES
+     */
+#if 0
+    set_version_attrs(target, "1", "5", "7");
+    assert_apply_patchset(patchset, -pcmk_err_old_data, ORIG_CIB);
+#endif  // 0
+
+    /* Older PCMK_XA_EPOCH takes precedence over newer PCMK_XA_NUM_UPDATES,
+     * given equal PCMK_XA_ADMIN_EPOCH
+     */
+#if 0
+    set_version_attrs(target, "2", "3", "7");
+    assert_apply_patchset(patchset, -pcmk_err_old_data, ORIG_CIB);
+#endif  // 0
+
+    /* Older PCMK_XA_NUM_UPDATES with equal PCMK_XA_ADMIN_EPOCH and
+     * PCMK_XA_EPOCH
+     */
+    set_version_attrs(target, "2", "4", "5");
+    assert_apply_patchset(patchset, -pcmk_err_old_data, ORIG_CIB);
+
+    // All version attributes equal between source and target
+    set_version_attrs(target, "2", "4", "6");
+    assert_apply_patchset(patchset, -pcmk_err_old_data, ORIG_CIB);
+}
+
 PCMK__UNIT_TEST(pcmk__xml_test_setup_group, pcmk__xml_test_teardown_group,
                 cmocka_unit_test(null_cib),
                 cmocka_unit_test(null_patchset),
@@ -529,4 +594,5 @@ PCMK__UNIT_TEST(pcmk__xml_test_setup_group, pcmk__xml_test_teardown_group,
                 cmocka_unit_test(invalid_format),
                 cmocka_unit_test(invalid_patchset_version),
                 cmocka_unit_test(source_older_than_cib),
-                cmocka_unit_test(source_newer_than_cib))
+                cmocka_unit_test(source_newer_than_cib),
+                cmocka_unit_test(target_not_newer_than_source))
