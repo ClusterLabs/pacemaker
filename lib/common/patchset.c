@@ -1024,6 +1024,10 @@ xml_apply_patchset(xmlNode *xml, const xmlNode *patchset, bool check_version)
     xmlNode *old = NULL;
     const char *digest = NULL;
 
+    if (xml == NULL) {
+        return -EINVAL;
+    }
+
     if (patchset == NULL) {
         return rc;
     }
