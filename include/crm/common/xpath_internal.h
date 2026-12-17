@@ -77,6 +77,7 @@ pcmk__xpath_num_results(const xmlXPathObject *xpath_obj)
     return MAX(num_results, 0);
 }
 
+gchar *pcmk__xpath_quote(const char *value);
 GString *pcmk__element_xpath(const xmlNode *xml);
 char *pcmk__xpath_node_id(const char *xpath, const char *node);
 
