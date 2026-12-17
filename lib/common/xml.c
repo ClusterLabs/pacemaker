@@ -1223,7 +1223,15 @@ pcmk__xml_escape(const char *text, enum pcmk__xml_escape_type type)
     while (*text != '\0') {
         // Don't escape any non-ASCII characters
         if ((*text & 0x80) != 0) {
-            size_t bytes = g_utf8_next_char(text) - text;
+            /* Find the next character from its continuation bytes rather than
+             * with g_utf8_next_char(), which takes the character's length from
+             * the lead byte alone. The text may never have been validated as
+             * UTF-8 (a resource agent's exit reason, for example), and for a
+             * truncated or invalid character the length claimed by the lead
+             * byte would take us past the terminator, or over bytes that still
+             * need escaping.
+             */
+            size_t bytes = g_utf8_find_next_char(text, NULL) - text;
 
             g_string_append_len(copy, text, bytes);
             text += bytes;

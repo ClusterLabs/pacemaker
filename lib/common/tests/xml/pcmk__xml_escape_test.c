@@ -194,6 +194,37 @@ escape_utf8(void **state)
     assert_escape(four_byte, four_byte, pcmk__xml_escape_attr_pretty);
 }
 
+static void
+escape_invalid_utf8(void **state)
+{
+    /* Not all input has been validated as UTF-8, so a lead byte may claim more
+     * bytes than are there. The claimed length must not be used to skip past
+     * the string's terminator, or over bytes that still need escaping.
+     */
+    const char *truncated = "abc""\xF0";
+
+    const char *invalid_angle = "abc""\xE0""<def";
+    const char *invalid_angle_esc = "abc""\xE0" PCMK__XML_ENTITY_LT "def";
+
+    const char *invalid_quote = "abc""\xF8""\"def";
+    const char *invalid_quote_esc_ref = "abc""\xF8" PCMK__XML_ENTITY_QUOT
+                                        "def";
+    const char *invalid_quote_esc_backslash = "abc""\xF8""\\\"def";
+
+    assert_escape(truncated, truncated, pcmk__xml_escape_text);
+    assert_escape(truncated, truncated, pcmk__xml_escape_attr);
+    assert_escape(truncated, truncated, pcmk__xml_escape_attr_pretty);
+
+    assert_escape(invalid_angle, invalid_angle_esc, pcmk__xml_escape_text);
+    assert_escape(invalid_angle, invalid_angle_esc, pcmk__xml_escape_attr);
+    assert_escape(invalid_angle, invalid_angle, pcmk__xml_escape_attr_pretty);
+
+    assert_escape(invalid_quote, invalid_quote, pcmk__xml_escape_text);
+    assert_escape(invalid_quote, invalid_quote_esc_ref, pcmk__xml_escape_attr);
+    assert_escape(invalid_quote, invalid_quote_esc_backslash,
+                  pcmk__xml_escape_attr_pretty);
+}
+
 PCMK__UNIT_TEST(pcmk__xml_test_setup_group, pcmk__xml_test_teardown_group,
                 cmocka_unit_test(null_empty),
                 cmocka_unit_test(invalid_type),
@@ -206,4 +237,5 @@ PCMK__UNIT_TEST(pcmk__xml_test_setup_group, pcmk__xml_test_teardown_group,
                 cmocka_unit_test(escape_tab),
                 cmocka_unit_test(escape_carriage_return),
                 cmocka_unit_test(escape_nonprinting),
-                cmocka_unit_test(escape_utf8));
+                cmocka_unit_test(escape_utf8),
+                cmocka_unit_test(escape_invalid_utf8));
