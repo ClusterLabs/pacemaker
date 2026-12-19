@@ -233,6 +233,10 @@ set_version_attrs(xmlNode *xml, const char *admin_epoch, const char *epoch,
 #define CONFIGURATION_XPATH "/" PCMK_XE_CIB "/" PCMK_XE_CONFIGURATION
 #define OP_DEFAULTS_XPATH CONFIGURATION_XPATH "/" PCMK_XE_OP_DEFAULTS
 
+#define OP_DEFAULTS_META_XPATH                      \
+    OP_DEFAULTS_XPATH "/" PCMK_XE_META_ATTRIBUTES   \
+    "[@" PCMK_XA_ID "='" OP_DEFAULTS_META "']"
+
 
 /*
  * Wrapper macros for CMocka assertions
@@ -350,6 +354,79 @@ empty_patchset(void **state)
     xmlNode *patchset = new_patchset("2");
 
     assert_apply_patchset(patchset, pcmk_ok, ORIG_CIB);
+    pcmk__xml_free(patchset);
+}
+
+// Relative to ORIG_CIB, PCMK_XE_OP_DEFAULTS has been deleted
+#define DELETE_VALID_WITHOUT_ID_RESULT      \
+    "<" PCMK_XE_CIB                         \
+    " " PCMK_XA_ADMIN_EPOCH "='2'"          \
+    " " PCMK_XA_EPOCH "='4'"                \
+    " " PCMK_XA_NUM_UPDATES "='6'>"         \
+        "<" PCMK_XE_CONFIGURATION ">"       \
+            "<" PCMK_XE_CRM_CONFIG "/>"     \
+            "<" PCMK_XE_NODES "/>"          \
+            "<" PCMK_XE_RESOURCES "/>"      \
+            "<" PCMK_XE_CONSTRAINTS "/>"    \
+            "<" PCMK_XE_RSC_DEFAULTS "/>"   \
+        "</" PCMK_XE_CONFIGURATION ">"      \
+        "<" PCMK_XE_STATUS "/>"             \
+    "</" PCMK_XE_CIB ">"
+
+/*!
+ * \internal
+ * \brief Apply a valid patchset that deletes an element without using an ID
+ *
+ * \param[in] state  Ignored
+ */
+static void
+delete_valid_without_id(void **state)
+{
+    xmlNode *patchset = new_patchset("2");
+
+    // Deletes PCMK_XE_OP_DEFAULTS. OP_DEFAULTS_XPATH does not contain an ID.
+    new_delete_change(patchset, OP_DEFAULTS_XPATH);
+
+    assert_apply_patchset(patchset, pcmk_ok, DELETE_VALID_WITHOUT_ID_RESULT);
+
+    pcmk__xml_free(patchset);
+}
+
+// Relative to ORIG_CIB, the child of PCMK_XE_OP_DEFAULTS has been deleted
+#define DELETE_VALID_WITH_ID_RESULT         \
+    "<" PCMK_XE_CIB                         \
+    " " PCMK_XA_ADMIN_EPOCH "='2'"          \
+    " " PCMK_XA_EPOCH "='4'"                \
+    " " PCMK_XA_NUM_UPDATES "='6'>"         \
+        "<" PCMK_XE_CONFIGURATION ">"       \
+            "<" PCMK_XE_CRM_CONFIG "/>"     \
+            "<" PCMK_XE_NODES "/>"          \
+            "<" PCMK_XE_RESOURCES "/>"      \
+            "<" PCMK_XE_CONSTRAINTS "/>"    \
+            "<" PCMK_XE_RSC_DEFAULTS "/>"   \
+            "<" PCMK_XE_OP_DEFAULTS "/>"    \
+        "</" PCMK_XE_CONFIGURATION ">"      \
+        "<" PCMK_XE_STATUS "/>"             \
+    "</" PCMK_XE_CIB ">"
+
+/*!
+ * \internal
+ * \brief Apply a valid patchset that deletes an element using an ID
+ *
+ * \param[in] state  Ignored
+ */
+static void
+delete_valid_with_id(void **state)
+{
+    xmlNode *patchset = new_patchset("2");
+
+    /* Deletes the PCMK_XE_META_ATTRIBUTES child of PCMK_XE_OP_DEFAULTS.
+     * OP_DEFAULTS_META_XPATH contains an ID.
+     */
+    new_delete_change(patchset, OP_DEFAULTS_META_XPATH);
+
+    assert_apply_patchset(patchset, pcmk_ok, DELETE_VALID_WITH_ID_RESULT);
+
     pcmk__xml_free(patchset);
 }
 
@@ -593,6 +670,8 @@ PCMK__UNIT_TEST(pcmk__xml_test_setup_group, pcmk__xml_test_teardown_group,
                 cmocka_unit_test(null_cib),
                 cmocka_unit_test(null_patchset),
                 cmocka_unit_test(empty_patchset),
+                cmocka_unit_test(delete_valid_without_id),
+                cmocka_unit_test(delete_valid_with_id),
                 cmocka_unit_test(invalid_format),
                 cmocka_unit_test(invalid_patchset_version),
                 cmocka_unit_test(source_older_than_cib),
