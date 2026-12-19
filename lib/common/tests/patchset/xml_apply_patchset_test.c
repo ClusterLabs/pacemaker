@@ -470,6 +470,109 @@ invalid_format(void **state)
 
 /*!
  * \internal
+ * \brief Apply a patchset with valid source version
+ *
+ * Applying a patchset whose source version matches the version in the original
+ * CIB (that is, the XML to which the patchset is applied), when the target
+ * version is absent or valid, succeeds.
+ *
+ * \param[in] state  Ignored
+ */
+static void
+valid_source_version(void **state)
+{
+    xmlNode *patchset = new_patchset("2");
+    xmlNode *version = pcmk__xe_create(patchset, PCMK_XE_VERSION);
+    xmlNode *source = pcmk__xe_create(version, PCMK_XE_SOURCE);
+    xmlNode *target = NULL;
+
+    // Simple change lets us verify that the patchset's changes are applied
+    new_delete_change(patchset, OP_DEFAULTS_XPATH);
+
+    // ORIG_CIB has versions "2", "4", "6"; source must match
+    set_version_attrs(source, "2", "4", "6");
+
+    // No target version
+    assert_apply_patchset(patchset, pcmk_ok, DELETE_VALID_WITHOUT_ID_RESULT);
+
+    // Valid target version (newer than source)
+    target = pcmk__xe_create(version, PCMK_XE_TARGET);
+    set_version_attrs(target, "2", "4", "7");
+    assert_apply_patchset(patchset, pcmk_ok, DELETE_VALID_WITHOUT_ID_RESULT);
+
+    pcmk__xml_free(patchset);
+}
+
+/*!
+ * \internal
+ * \brief Apply a patchset with valid target version
+ *
+ * Applying a patchset whose target version is newer than the version in the
+ * original CIB (that is, the XML to which the patchset is applied), when the
+ * source version is absent or valid, succeeds.
+ *
+ * \param[in] state  Ignored
+ */
+static void
+valid_target_version(void **state)
+{
+    xmlNode *patchset = new_patchset("2");
+    xmlNode *version = pcmk__xe_create(patchset, PCMK_XE_VERSION);
+    xmlNode *source = NULL;
+    xmlNode *target = pcmk__xe_create(version, PCMK_XE_TARGET);
+
+    // Simple change lets us verify that the patchset's changes are applied
+    new_delete_change(patchset, OP_DEFAULTS_XPATH);
+
+    // ORIG_CIB has versions "2", "4", "6"; target must be newer
+
+    // No source version
+
+    /* Newer PCMK_XA_ADMIN_EPOCH takes precedence over older PCMK_XA_EPOCH and
+     * PCMK_XA_NUM_UPDATES
+     */
+    set_version_attrs(target, "3", "0", "0");
+    assert_apply_patchset(patchset, pcmk_ok, DELETE_VALID_WITHOUT_ID_RESULT);
+
+    /* Newer PCMK_XA_EPOCH takes precedence over older PCMK_XA_NUM_UPDATES,
+     * given equal PCMK_XA_ADMIN_EPOCH
+     */
+    set_version_attrs(target, "2", "5", "0");
+    assert_apply_patchset(patchset, pcmk_ok, DELETE_VALID_WITHOUT_ID_RESULT);
+
+    /* Newer PCMK_XA_NUM_UPDATES with equal PCMK_XA_ADMIN_EPOCH and
+     * PCMK_XA_EPOCH
+     */
+    set_version_attrs(target, "2", "4", "7");
+    assert_apply_patchset(patchset, pcmk_ok, DELETE_VALID_WITHOUT_ID_RESULT);
+
+    // Valid source version (equal to ORIG_CIB)
+    source = pcmk__xe_create(version, PCMK_XE_SOURCE);
+    set_version_attrs(source, "2", "4", "6");
+
+    /* Newer PCMK_XA_ADMIN_EPOCH takes precedence over older PCMK_XA_EPOCH and
+     * PCMK_XA_NUM_UPDATES
+     */
+    set_version_attrs(target, "3", "0", "0");
+    assert_apply_patchset(patchset, pcmk_ok, DELETE_VALID_WITHOUT_ID_RESULT);
+
+    /* Newer PCMK_XA_EPOCH takes precedence over older PCMK_XA_NUM_UPDATES,
+     * given equal PCMK_XA_ADMIN_EPOCH
+     */
+    set_version_attrs(target, "2", "5", "0");
+    assert_apply_patchset(patchset, pcmk_ok, DELETE_VALID_WITHOUT_ID_RESULT);
+
+    /* Newer PCMK_XA_NUM_UPDATES with equal PCMK_XA_ADMIN_EPOCH and
+     * PCMK_XA_EPOCH
+     */
+    set_version_attrs(target, "2", "4", "7");
+    assert_apply_patchset(patchset, pcmk_ok, DELETE_VALID_WITHOUT_ID_RESULT);
+
+    pcmk__xml_free(patchset);
+}
+
+/*!
+ * \internal
  * \brief Apply a patchset with an invalid source or target version
  *
  * Applying a patchset with an invalid (unparsable) source or target version
@@ -673,6 +776,8 @@ PCMK__UNIT_TEST(pcmk__xml_test_setup_group, pcmk__xml_test_teardown_group,
                 cmocka_unit_test(delete_valid_without_id),
                 cmocka_unit_test(delete_valid_with_id),
                 cmocka_unit_test(invalid_format),
+                cmocka_unit_test(valid_source_version),
+                cmocka_unit_test(valid_target_version),
                 cmocka_unit_test(invalid_patchset_version),
                 cmocka_unit_test(source_older_than_cib),
                 cmocka_unit_test(source_newer_than_cib),
