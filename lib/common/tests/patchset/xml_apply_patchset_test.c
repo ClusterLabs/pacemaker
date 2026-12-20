@@ -430,6 +430,69 @@ delete_valid_with_id(void **state)
     pcmk__xml_free(patchset);
 }
 
+/* Relative to ORIG_CIB, the PCMK_XE_NVPAIR with ID
+ * OP_DEFAULTS_META_ATTR_ID(ATTR1) has been deleted
+ */
+#define DELETE_AMBIGUOUS_RESULT                                             \
+    "<" PCMK_XE_CIB                                                         \
+    " " PCMK_XA_ADMIN_EPOCH "='2'"                                          \
+    " " PCMK_XA_EPOCH "='4'"                                                \
+    " " PCMK_XA_NUM_UPDATES "='6'>"                                         \
+        "<" PCMK_XE_CONFIGURATION ">"                                       \
+            "<" PCMK_XE_CRM_CONFIG "/>"                                     \
+            "<" PCMK_XE_NODES "/>"                                          \
+            "<" PCMK_XE_RESOURCES "/>"                                      \
+            "<" PCMK_XE_CONSTRAINTS "/>"                                    \
+            "<" PCMK_XE_RSC_DEFAULTS "/>"                                   \
+            "<" PCMK_XE_OP_DEFAULTS ">"                                     \
+                "<" PCMK_XE_META_ATTRIBUTES                                 \
+                " " PCMK_XA_ID "='" OP_DEFAULTS_META "'"                    \
+                ">"                                                         \
+                    "<" PCMK_XE_NVPAIR                                      \
+                    " " PCMK_XA_ID "='" OP_DEFAULTS_META_ATTR_ID(ATTR2) "'" \
+                    " " PCMK_XA_NAME "='" ATTR_NAME(ATTR2) "'"              \
+                    " " PCMK_XA_VALUE "='" ATTR_VALUE(ATTR2) "'"            \
+                    "/>"                                                    \
+                "</" PCMK_XE_META_ATTRIBUTES ">"                            \
+            "</" PCMK_XE_OP_DEFAULTS ">"                                    \
+        "</" PCMK_XE_CONFIGURATION ">"                                      \
+        "<" PCMK_XE_STATUS "/>"                                             \
+    "</" PCMK_XE_CIB ">"
+
+/*!
+ * \internal
+ * \brief Apply a patchset that deletes an element using an ambiguous path
+ *
+ * Applying a delete change deletes only the first matched node.
+ *
+ * This function's patchset consists of a delete change whose path matches two
+ * nodes. The \c PCMK_XE_META_ATTRIBUTES element with ID \c OP_DEFAULTS_META
+ * contains two \c PCMK_XE_NVPAIR children, each with a unique ID. The delete
+ * change's path specifies a \c PCMK_XE_NVPAIR element but does not specify an
+ * ID for the \c PCMK_XE_NVPAIR, so it matches both of them. However, only the
+ * first one is deleted.
+ *
+ * @TODO Is this desirable? Perhaps we should fail to match a node that has an
+ * ID attribute if the change's path doesn't specify an ID attribute for it.
+ * Note that when Pacemaker generates a patchset (via \c xml_create_patchset()),
+ * changes are unambiguous. This situation is possible only when applying a
+ * user-created or user-modified patchset, or when applying a Pacemaker-created
+ * patchset to an XML tree other than the one used as the source for creation.
+ *
+ * \param[in] state  Ignored
+ */
+static void
+delete_ambiguous(void **state)
+{
+    xmlNode *patchset = new_patchset("2");
+
+    new_delete_change(patchset, OP_DEFAULTS_META_XPATH "/" PCMK_XE_NVPAIR);
+
+    assert_apply_patchset(patchset, pcmk_ok, DELETE_AMBIGUOUS_RESULT);
+
+    pcmk__xml_free(patchset);
+}
+
 /*!
  * \internal
  * \brief Apply a patchset with an invalid format
@@ -775,6 +838,7 @@ PCMK__UNIT_TEST(pcmk__xml_test_setup_group, pcmk__xml_test_teardown_group,
                 cmocka_unit_test(empty_patchset),
                 cmocka_unit_test(delete_valid_without_id),
                 cmocka_unit_test(delete_valid_with_id),
+                cmocka_unit_test(delete_ambiguous),
                 cmocka_unit_test(invalid_format),
                 cmocka_unit_test(valid_source_version),
                 cmocka_unit_test(valid_target_version),
