@@ -624,7 +624,6 @@ apply_acl_to_match(xmlNode *match, void *user_data)
 {
     const xml_acl_t *acl = user_data;
     xml_node_private_t *nodepriv = NULL;
-    GString *path = NULL;
 
     /* @COMPAT If the ACL's XPath matches a node that is neither an element nor
      * a document, we apply the ACL to the parent element rather than to the
@@ -664,10 +663,16 @@ apply_acl_to_match(xmlNode *match, void *user_data)
     nodepriv = match->_private;
     pcmk__set_xml_flags(nodepriv, acl->mode);
 
-    path = pcmk__element_xpath(match);
-    pcmk__trace("Applied %s ACL to %s matched by %s", acl_mode_text(acl->mode),
-                path->str, acl->xpath);
-    g_string_free(path, TRUE);
+    pcmk__if_tracing(
+        {
+            GString *path = pcmk__element_xpath(match);
+
+            pcmk__trace("Applied %s ACL to %s matched by %s",
+                        acl_mode_text(acl->mode), path->str, acl->xpath);
+            g_string_free(path, TRUE);
+        },
+        {}
+    );
 }
 
 /*!
