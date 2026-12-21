@@ -585,6 +585,8 @@ target_not_newer_than_source(void **state)
     // All version attributes equal between source and target
     set_version_attrs(target, "2", "4", "6");
     assert_apply_patchset(patchset, -pcmk_err_old_data, ORIG_CIB);
+
+    pcmk__xml_free(patchset);
 }
 
 PCMK__UNIT_TEST(pcmk__xml_test_setup_group, pcmk__xml_test_teardown_group,
