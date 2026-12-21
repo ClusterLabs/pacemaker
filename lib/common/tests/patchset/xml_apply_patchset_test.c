@@ -682,7 +682,7 @@ invalid_patchset_version(void **state)
  *
  * Applying a patchset whose source version is older than the version in the
  * original CIB (that is, the XML to which the patchset is applied) fails with
- * fails with \c -pcmk_err_old_data and leaves the CIB unchanged.
+ * \c -pcmk_err_old_data and leaves the CIB unchanged.
  *
  * \param[in] state  Ignored
  */
