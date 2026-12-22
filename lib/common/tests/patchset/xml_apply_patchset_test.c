@@ -233,6 +233,10 @@ set_version_attrs(xmlNode *xml, const char *admin_epoch, const char *epoch,
 #define CONFIGURATION_XPATH "/" PCMK_XE_CIB "/" PCMK_XE_CONFIGURATION
 #define OP_DEFAULTS_XPATH CONFIGURATION_XPATH "/" PCMK_XE_OP_DEFAULTS
 
+#define OP_DEFAULTS_META_XPATH                      \
+    OP_DEFAULTS_XPATH "/" PCMK_XE_META_ATTRIBUTES   \
+    "[@" PCMK_XA_ID "='" OP_DEFAULTS_META "']"
+
 
 /*
  * Wrapper macros for CMocka assertions
@@ -353,6 +357,142 @@ empty_patchset(void **state)
     pcmk__xml_free(patchset);
 }
 
+// Relative to ORIG_CIB, PCMK_XE_OP_DEFAULTS has been deleted
+#define DELETE_VALID_WITHOUT_ID_RESULT      \
+    "<" PCMK_XE_CIB                         \
+    " " PCMK_XA_ADMIN_EPOCH "='2'"          \
+    " " PCMK_XA_EPOCH "='4'"                \
+    " " PCMK_XA_NUM_UPDATES "='6'>"         \
+        "<" PCMK_XE_CONFIGURATION ">"       \
+            "<" PCMK_XE_CRM_CONFIG "/>"     \
+            "<" PCMK_XE_NODES "/>"          \
+            "<" PCMK_XE_RESOURCES "/>"      \
+            "<" PCMK_XE_CONSTRAINTS "/>"    \
+            "<" PCMK_XE_RSC_DEFAULTS "/>"   \
+        "</" PCMK_XE_CONFIGURATION ">"      \
+        "<" PCMK_XE_STATUS "/>"             \
+    "</" PCMK_XE_CIB ">"
+
+/*!
+ * \internal
+ * \brief Apply a valid patchset that deletes an element without using an ID
+ *
+ * \param[in] state  Ignored
+ */
+static void
+delete_valid_without_id(void **state)
+{
+    xmlNode *patchset = new_patchset("2");
+
+    // Deletes PCMK_XE_OP_DEFAULTS. OP_DEFAULTS_XPATH does not contain an ID.
+    new_delete_change(patchset, OP_DEFAULTS_XPATH);
+
+    assert_apply_patchset(patchset, pcmk_ok, DELETE_VALID_WITHOUT_ID_RESULT);
+
+    pcmk__xml_free(patchset);
+}
+
+// Relative to ORIG_CIB, the child of PCMK_XE_OP_DEFAULTS has been deleted
+#define DELETE_VALID_WITH_ID_RESULT         \
+    "<" PCMK_XE_CIB                         \
+    " " PCMK_XA_ADMIN_EPOCH "='2'"          \
+    " " PCMK_XA_EPOCH "='4'"                \
+    " " PCMK_XA_NUM_UPDATES "='6'>"         \
+        "<" PCMK_XE_CONFIGURATION ">"       \
+            "<" PCMK_XE_CRM_CONFIG "/>"     \
+            "<" PCMK_XE_NODES "/>"          \
+            "<" PCMK_XE_RESOURCES "/>"      \
+            "<" PCMK_XE_CONSTRAINTS "/>"    \
+            "<" PCMK_XE_RSC_DEFAULTS "/>"   \
+            "<" PCMK_XE_OP_DEFAULTS "/>"    \
+        "</" PCMK_XE_CONFIGURATION ">"      \
+        "<" PCMK_XE_STATUS "/>"             \
+    "</" PCMK_XE_CIB ">"
+
+/*!
+ * \internal
+ * \brief Apply a valid patchset that deletes an element using an ID
+ *
+ * \param[in] state  Ignored
+ */
+static void
+delete_valid_with_id(void **state)
+{
+    xmlNode *patchset = new_patchset("2");
+
+    /* Deletes the PCMK_XE_META_ATTRIBUTES child of PCMK_XE_OP_DEFAULTS.
+     * OP_DEFAULTS_META_XPATH contains an ID.
+     */
+    new_delete_change(patchset, OP_DEFAULTS_META_XPATH);
+
+    assert_apply_patchset(patchset, pcmk_ok, DELETE_VALID_WITH_ID_RESULT);
+
+    pcmk__xml_free(patchset);
+}
+
+/* Relative to ORIG_CIB, the PCMK_XE_NVPAIR with ID
+ * OP_DEFAULTS_META_ATTR_ID(ATTR1) has been deleted
+ */
+#define DELETE_AMBIGUOUS_RESULT                                             \
+    "<" PCMK_XE_CIB                                                         \
+    " " PCMK_XA_ADMIN_EPOCH "='2'"                                          \
+    " " PCMK_XA_EPOCH "='4'"                                                \
+    " " PCMK_XA_NUM_UPDATES "='6'>"                                         \
+        "<" PCMK_XE_CONFIGURATION ">"                                       \
+            "<" PCMK_XE_CRM_CONFIG "/>"                                     \
+            "<" PCMK_XE_NODES "/>"                                          \
+            "<" PCMK_XE_RESOURCES "/>"                                      \
+            "<" PCMK_XE_CONSTRAINTS "/>"                                    \
+            "<" PCMK_XE_RSC_DEFAULTS "/>"                                   \
+            "<" PCMK_XE_OP_DEFAULTS ">"                                     \
+                "<" PCMK_XE_META_ATTRIBUTES                                 \
+                " " PCMK_XA_ID "='" OP_DEFAULTS_META "'"                    \
+                ">"                                                         \
+                    "<" PCMK_XE_NVPAIR                                      \
+                    " " PCMK_XA_ID "='" OP_DEFAULTS_META_ATTR_ID(ATTR2) "'" \
+                    " " PCMK_XA_NAME "='" ATTR_NAME(ATTR2) "'"              \
+                    " " PCMK_XA_VALUE "='" ATTR_VALUE(ATTR2) "'"            \
+                    "/>"                                                    \
+                "</" PCMK_XE_META_ATTRIBUTES ">"                            \
+            "</" PCMK_XE_OP_DEFAULTS ">"                                    \
+        "</" PCMK_XE_CONFIGURATION ">"                                      \
+        "<" PCMK_XE_STATUS "/>"                                             \
+    "</" PCMK_XE_CIB ">"
+
+/*!
+ * \internal
+ * \brief Apply a patchset that deletes an element using an ambiguous path
+ *
+ * Applying a delete change deletes only the first matched node.
+ *
+ * This function's patchset consists of a delete change whose path matches two
+ * nodes. The \c PCMK_XE_META_ATTRIBUTES element with ID \c OP_DEFAULTS_META
+ * contains two \c PCMK_XE_NVPAIR children, each with a unique ID. The delete
+ * change's path specifies a \c PCMK_XE_NVPAIR element but does not specify an
+ * ID for the \c PCMK_XE_NVPAIR, so it matches both of them. However, only the
+ * first one is deleted.
+ *
+ * @TODO Is this desirable? Perhaps we should fail to match a node that has an
+ * ID attribute if the change's path doesn't specify an ID attribute for it.
+ * Note that when Pacemaker generates a patchset (via \c xml_create_patchset()),
+ * changes are unambiguous. This situation is possible only when applying a
+ * user-created or user-modified patchset, or when applying a Pacemaker-created
+ * patchset to an XML tree other than the one used as the source for creation.
+ *
+ * \param[in] state  Ignored
+ */
+static void
+delete_ambiguous(void **state)
+{
+    xmlNode *patchset = new_patchset("2");
+
+    new_delete_change(patchset, OP_DEFAULTS_META_XPATH "/" PCMK_XE_NVPAIR);
+
+    assert_apply_patchset(patchset, pcmk_ok, DELETE_AMBIGUOUS_RESULT);
+
+    pcmk__xml_free(patchset);
+}
+
 /*!
  * \internal
  * \brief Apply a patchset with an invalid format
@@ -387,6 +527,109 @@ invalid_format(void **state)
     // Format is set to a number other than 2
     pcmk__xe_set(patchset, PCMK_XA_FORMAT, "1");
     assert_apply_patchset(patchset, -EINVAL, ORIG_CIB);
+
+    pcmk__xml_free(patchset);
+}
+
+/*!
+ * \internal
+ * \brief Apply a patchset with valid source version
+ *
+ * Applying a patchset whose source version matches the version in the original
+ * CIB (that is, the XML to which the patchset is applied), when the target
+ * version is absent or valid, succeeds.
+ *
+ * \param[in] state  Ignored
+ */
+static void
+valid_source_version(void **state)
+{
+    xmlNode *patchset = new_patchset("2");
+    xmlNode *version = pcmk__xe_create(patchset, PCMK_XE_VERSION);
+    xmlNode *source = pcmk__xe_create(version, PCMK_XE_SOURCE);
+    xmlNode *target = NULL;
+
+    // Simple change lets us verify that the patchset's changes are applied
+    new_delete_change(patchset, OP_DEFAULTS_XPATH);
+
+    // ORIG_CIB has versions "2", "4", "6"; source must match
+    set_version_attrs(source, "2", "4", "6");
+
+    // No target version
+    assert_apply_patchset(patchset, pcmk_ok, DELETE_VALID_WITHOUT_ID_RESULT);
+
+    // Valid target version (newer than source)
+    target = pcmk__xe_create(version, PCMK_XE_TARGET);
+    set_version_attrs(target, "2", "4", "7");
+    assert_apply_patchset(patchset, pcmk_ok, DELETE_VALID_WITHOUT_ID_RESULT);
+
+    pcmk__xml_free(patchset);
+}
+
+/*!
+ * \internal
+ * \brief Apply a patchset with valid target version
+ *
+ * Applying a patchset whose target version is newer than the version in the
+ * original CIB (that is, the XML to which the patchset is applied), when the
+ * source version is absent or valid, succeeds.
+ *
+ * \param[in] state  Ignored
+ */
+static void
+valid_target_version(void **state)
+{
+    xmlNode *patchset = new_patchset("2");
+    xmlNode *version = pcmk__xe_create(patchset, PCMK_XE_VERSION);
+    xmlNode *source = NULL;
+    xmlNode *target = pcmk__xe_create(version, PCMK_XE_TARGET);
+
+    // Simple change lets us verify that the patchset's changes are applied
+    new_delete_change(patchset, OP_DEFAULTS_XPATH);
+
+    // ORIG_CIB has versions "2", "4", "6"; target must be newer
+
+    // No source version
+
+    /* Newer PCMK_XA_ADMIN_EPOCH takes precedence over older PCMK_XA_EPOCH and
+     * PCMK_XA_NUM_UPDATES
+     */
+    set_version_attrs(target, "3", "0", "0");
+    assert_apply_patchset(patchset, pcmk_ok, DELETE_VALID_WITHOUT_ID_RESULT);
+
+    /* Newer PCMK_XA_EPOCH takes precedence over older PCMK_XA_NUM_UPDATES,
+     * given equal PCMK_XA_ADMIN_EPOCH
+     */
+    set_version_attrs(target, "2", "5", "0");
+    assert_apply_patchset(patchset, pcmk_ok, DELETE_VALID_WITHOUT_ID_RESULT);
+
+    /* Newer PCMK_XA_NUM_UPDATES with equal PCMK_XA_ADMIN_EPOCH and
+     * PCMK_XA_EPOCH
+     */
+    set_version_attrs(target, "2", "4", "7");
+    assert_apply_patchset(patchset, pcmk_ok, DELETE_VALID_WITHOUT_ID_RESULT);
+
+    // Valid source version (equal to ORIG_CIB)
+    source = pcmk__xe_create(version, PCMK_XE_SOURCE);
+    set_version_attrs(source, "2", "4", "6");
+
+    /* Newer PCMK_XA_ADMIN_EPOCH takes precedence over older PCMK_XA_EPOCH and
+     * PCMK_XA_NUM_UPDATES
+     */
+    set_version_attrs(target, "3", "0", "0");
+    assert_apply_patchset(patchset, pcmk_ok, DELETE_VALID_WITHOUT_ID_RESULT);
+
+    /* Newer PCMK_XA_EPOCH takes precedence over older PCMK_XA_NUM_UPDATES,
+     * given equal PCMK_XA_ADMIN_EPOCH
+     */
+    set_version_attrs(target, "2", "5", "0");
+    assert_apply_patchset(patchset, pcmk_ok, DELETE_VALID_WITHOUT_ID_RESULT);
+
+    /* Newer PCMK_XA_NUM_UPDATES with equal PCMK_XA_ADMIN_EPOCH and
+     * PCMK_XA_EPOCH
+     */
+    set_version_attrs(target, "2", "4", "7");
+    assert_apply_patchset(patchset, pcmk_ok, DELETE_VALID_WITHOUT_ID_RESULT);
 
     pcmk__xml_free(patchset);
 }
@@ -439,7 +682,7 @@ invalid_patchset_version(void **state)
  *
  * Applying a patchset whose source version is older than the version in the
  * original CIB (that is, the XML to which the patchset is applied) fails with
- * fails with \c -pcmk_err_old_data and leaves the CIB unchanged.
+ * \c -pcmk_err_old_data and leaves the CIB unchanged.
  *
  * \param[in] state  Ignored
  */
@@ -585,13 +828,20 @@ target_not_newer_than_source(void **state)
     // All version attributes equal between source and target
     set_version_attrs(target, "2", "4", "6");
     assert_apply_patchset(patchset, -pcmk_err_old_data, ORIG_CIB);
+
+    pcmk__xml_free(patchset);
 }
 
 PCMK__UNIT_TEST(pcmk__xml_test_setup_group, pcmk__xml_test_teardown_group,
                 cmocka_unit_test(null_cib),
                 cmocka_unit_test(null_patchset),
                 cmocka_unit_test(empty_patchset),
+                cmocka_unit_test(delete_valid_without_id),
+                cmocka_unit_test(delete_valid_with_id),
+                cmocka_unit_test(delete_ambiguous),
                 cmocka_unit_test(invalid_format),
+                cmocka_unit_test(valid_source_version),
+                cmocka_unit_test(valid_target_version),
                 cmocka_unit_test(invalid_patchset_version),
                 cmocka_unit_test(source_older_than_cib),
                 cmocka_unit_test(source_newer_than_cib),
