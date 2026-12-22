@@ -863,6 +863,8 @@ static void
 filter_unreadable_nodes(xmlNode **xml, bool in_readable_context)
 {
     const xml_node_private_t *nodepriv = (*xml)->_private;
+    const uint32_t acl_flags = ((nodepriv != NULL)
+                                ? nodepriv->flags : pcmk__xf_none);
     bool direct = false;
     const char *how = NULL;
     const char *name = (const char *) (*xml)->name;
@@ -872,11 +874,11 @@ filter_unreadable_nodes(xmlNode **xml, bool in_readable_context)
     /* If an ACL matched xml directly, update the context for xml and its
      * descendants. Otherwise, keep the access that we inherited.
      */
-    if (is_mode_allowed(nodepriv->flags, pcmk__xf_acl_read)) {
+    if (is_mode_allowed(acl_flags, pcmk__xf_acl_read)) {
         in_readable_context = true;
         direct = true;
 
-    } else if (pcmk__is_set(nodepriv->flags, pcmk__xf_acl_deny)) {
+    } else if (pcmk__is_set(acl_flags, pcmk__xf_acl_deny)) {
         in_readable_context = false;
         direct = true;
     }
@@ -1045,7 +1047,8 @@ check_creation_disallowed(xmlNode *xml)
     const char *id = pcmk__s(pcmk__xe_id(xml), "<unset>");
     xml_node_private_t *nodepriv = xml->_private;
 
-    if (!pcmk__is_set(nodepriv->flags, pcmk__xf_created)) {
+    if ((nodepriv == NULL)
+        || !pcmk__is_set(nodepriv->flags, pcmk__xf_created)) {
         return false;
     }
 
