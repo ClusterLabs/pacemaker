@@ -2176,6 +2176,18 @@ pcmk__time_format_hr(const char *format, const crm_time_t *dt, int usec)
 
         tmp_fmt_s = g_strndup(&format[printed_pos], fmt_pos - printed_pos);
 
+        /* g_date_time_format() requires a UTF-8 format string.  If it doesn't
+         * get one, it logs a GLib critical, which the fuzzer catches.  Fall
+         * back to strftime(), which doesn't care about UTF-8.
+         */
+        // @COMPAT Require valid UTF-8 instead of calling the fallback
+        if (!g_utf8_validate(tmp_fmt_s, -1, NULL)) {
+            pcmk__warn("Format string '%s' is not valid UTF-8, "
+                       "trying strftime() instead of g_date_time_format()",
+                       format);
+            goto try_fallback;
+        }
+
         /* glib >= 2.79.0 and < 2.83.0 have a bug where "%#Z" followed by "%.?Z",
          * will trip up a bunch of different fuzzer tests.  Instead of trying to
          * detect if we're using a problematic version, we'll just disallow
