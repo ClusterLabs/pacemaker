@@ -19,6 +19,7 @@
 #include <ctype.h>
 #include <inttypes.h>
 #include <limits.h>         // INT_MIN, INT_MAX
+#include <regex.h>          // regcomp, regexec, regfree
 #include <string.h>
 #include <stdbool.h>
 
@@ -2097,6 +2098,7 @@ pcmk__time_format_hr(const char *format, const crm_time_t *dt, int usec)
     int printed_pos = 0; // How many characters of format have been processed
     GString *buf = NULL;
     char *result = NULL;
+    regex_t r_patt;
 
     struct tm tm = { 0, };
     GDateTime *gdt = NULL;
@@ -2173,8 +2175,41 @@ pcmk__time_format_hr(const char *format, const crm_time_t *dt, int usec)
         }
 
         tmp_fmt_s = g_strndup(&format[printed_pos], fmt_pos - printed_pos);
+
+        /* g_date_time_format() requires a UTF-8 format string.  If it doesn't
+         * get one, it logs a GLib critical, which the fuzzer catches.  Fall
+         * back to strftime(), which doesn't care about UTF-8.
+         */
+        // @COMPAT Require valid UTF-8 instead of calling the fallback
+        if (!g_utf8_validate(tmp_fmt_s, -1, NULL)) {
+            pcmk__warn("Format string '%s' is not valid UTF-8, "
+                       "trying strftime() instead of g_date_time_format()",
+                       format);
+            goto try_fallback;
+        }
+
+        /* glib >= 2.79.0 and < 2.83.0 have a bug where "%#Z" followed by "%.?Z",
+         * will trip up a bunch of different fuzzer tests.  Instead of trying to
+         * detect if we're using a problematic version, we'll just disallow
+         * having multiple %Z format specifiers.
+         */
+        if (regcomp(&r_patt, "%#Z.*%.?Z", REG_EXTENDED|REG_NOSUB) != 0) {
+            goto try_fallback;
+        }
+
+        if (regexec(&r_patt, tmp_fmt_s, 0, NULL, 0) != 0) {
+            pcmk__warn("Format string '%s' contains buggy %#Z behavior, "
+                       "trying strftime() instead of g_date_time_format()",
+                       format);
+            regfree(&r_patt);
+            goto try_fallback;
+        }
+
+        regfree(&r_patt);
+
         date_s = g_date_time_format(gdt, tmp_fmt_s);
 
+try_fallback:
         if (date_s == NULL) {
             char compat_date_s[1024] = { '\0' };
             size_t nbytes = 0;

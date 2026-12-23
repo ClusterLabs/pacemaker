@@ -871,7 +871,7 @@ pcmk__xml_free_position(xmlNode *node, int position)
                 GString *xpath = pcmk__element_xpath(node);
 
                 qb_log(LOG_TRACE, "Cannot remove %s %x", xpath->str,
-                       nodepriv->flags);
+                       ((nodepriv != NULL)? nodepriv->flags : 0));
                 g_string_free(xpath, TRUE);
             },
             {}
@@ -880,7 +880,8 @@ pcmk__xml_free_position(xmlNode *node, int position)
     }
 
     if (!pcmk__xml_doc_all_flags_set(node->doc, pcmk__xf_tracking)
-        || pcmk__is_set(nodepriv->flags, pcmk__xf_created)) {
+        || ((nodepriv != NULL)
+            && pcmk__is_set(nodepriv->flags, pcmk__xf_created))) {
         pcmk__xml_free_node(node);
         return pcmk_rc_ok;
     }
