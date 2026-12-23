@@ -269,6 +269,57 @@ done:
 
 /*!
  * \internal
+ * \brief Create an XPath expression that evaluates to a given string
+ *
+ * XPath 1.0 string literals have no escape mechanism, so a string containing a
+ * single quote can't be written as a single-quoted literal. Interpolating such
+ * a string into one would end the literal early and let the remainder extend
+ * the surrounding expression, so use this for any value that doesn't come from
+ * Pacemaker itself.
+ *
+ * \param[in] value  String to express in XPath (\c NULL is treated as "")
+ *
+ * \return Newly allocated XPath expression that evaluates to \p value
+ *         (guaranteed not to be \c NULL)
+ *
+ * \note The caller is responsible for freeing the result using \c g_free().
+ */
+gchar *
+pcmk__xpath_quote(const char *value)
+{
+    gchar **pieces = NULL;
+    GString *expr = NULL;
+
+    if (value == NULL) {
+        value = "";
+    }
+
+    if (strchr(value, '\'') == NULL) {
+        return g_strdup_printf("'%s'", value);
+    }
+
+    /* Split on the single quotes and join the pieces back together with
+     * double-quoted single quotes between them. There's at least one quote
+     * here, so concat() always gets the two arguments it requires.
+     */
+    pieces = g_strsplit(value, "'", 0);
+    expr = g_string_sized_new(strlen(value) + 32);
+    g_string_append(expr, "concat(");
+
+    for (gchar **piece = pieces; *piece != NULL; piece++) {
+        if (piece != pieces) {
+            g_string_append(expr, ", \"'\", ");
+        }
+        pcmk__g_strcat(expr, "'", *piece, "'", NULL);
+    }
+    g_string_append_c(expr, ')');
+
+    g_strfreev(pieces);
+    return g_string_free(expr, FALSE);
+}
+
+/*!
+ * \internal
  * \brief Get an XPath string that matches an XML element as closely as possible
  *
  * \param[in] xml  The XML element for which to build an XPath string
