@@ -2231,7 +2231,7 @@ wait_till_stable(pcmk__output_t *out, unsigned int timeout_ms, cib_t *cib)
         return ENOMEM;
     }
 
-    do {
+    while (true) {
         /* Abort if timeout is reached */
         time_diff = expire_time - time(NULL);
         if (time_diff <= 0) {
@@ -2242,10 +2242,6 @@ wait_till_stable(pcmk__output_t *out, unsigned int timeout_ms, cib_t *cib)
 
         pcmk__info("Waiting up to %lld seconds for cluster actions to complete",
                    (long long) time_diff);
-
-        if (rc == pcmk_rc_ok) { /* this avoids sleep on first loop iteration */
-            sleep(WAIT_SLEEP_S);
-        }
 
         /* Get latest transition graph */
         pcmk_reset_scheduler(scheduler);
@@ -2276,8 +2272,13 @@ wait_till_stable(pcmk__output_t *out, unsigned int timeout_ms, cib_t *cib)
             }
         }
 
-    } while (actions_are_pending(scheduler->priv->actions)
-             || pending_actions_in_cib(scheduler));
+        if (!actions_are_pending(scheduler->priv->actions)
+            && !pending_actions_in_cib(scheduler)) {
+            break;
+        }
+
+        sleep(WAIT_SLEEP_S);
+    }
 
     pcmk_free_scheduler(scheduler);
     return rc;
