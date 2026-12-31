@@ -501,6 +501,7 @@ cib__perform_op_rw(enum cib_variant variant, cib__op_fn_t fn, xmlNode *req,
     const char *user = NULL;
     uint32_t call_options = cib_none;
     bool enable_acl = false;
+    bool reenable_acl = false;
     bool manage_version = true;
 
     /* PCMK_XE_CIB element containing version numbers from before the operation.
@@ -548,6 +549,14 @@ cib__perform_op_rw(enum cib_variant variant, cib__op_fn_t fn, xmlNode *req,
          */
         pcmk__assert(pcmk__xml_doc_all_flags_set((*cib)->doc,
                                                  pcmk__xf_tracking));
+
+        /* We disable ACLs after performing each request, so remember to
+         * re-enable them for the rest of the transaction. Go by the document
+         * rather than by enable_acl, because the user in a request within a
+         * transaction is set by the client and can't be trusted.
+         */
+        reenable_acl = pcmk__xml_doc_all_flags_set((*cib)->doc,
+                                                   pcmk__xf_acl_enabled);
 
     } else {
         pcmk__xml_commit_changes((*cib)->doc);
@@ -650,6 +659,11 @@ cib__perform_op_rw(enum cib_variant variant, cib__op_fn_t fn, xmlNode *req,
     }
 
 done:
+    if (reenable_acl && (*cib != NULL)) {
+        // The unpacked ACLs are still in place, so we need only set the flag
+        pcmk__xml_doc_set_flags((*cib)->doc, pcmk__xf_acl_enabled);
+    }
+
     /* @TODO This may not work correctly when !should_copy_cib(), since we don't
      * keep the original CIB.
      */
